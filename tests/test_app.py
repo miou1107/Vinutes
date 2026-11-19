@@ -2838,6 +2838,61 @@ class Contacts(unittest.TestCase):
         self.c.learn_alias('bob@example.com', 'bob@example.com')                 # a bare address, name == mail
         self.assertEqual(self.c._aliases(), {})                                  # nothing learned
 
+    def test_a_real_name_is_not_dragged_into_a_tie_by_a_shared_english_nickname(self):
+        self.c.learn('lenawu@example.com', '吳雅婷', 'directory')              # the directory shows her Chinese name
+        self.c.learn('lenacheng@example.com', 'Lena Cheng', 'directory')     # a second Lena
+        self.assertEqual(self.c.address_of('吳雅婷(lena)'), 'lenawu@example.com')  # the name wins, the nickname does not tie it
+        self.assertEqual(self.c.address_of('吳雅婷'), 'lenawu@example.com')
+        self.assertEqual(self.c.address_of('Lena'), 'lenacheng@example.com')  # the one whose name holds "Lena"
+        self.c.learn_alias('Lena', 'lenawu@example.com')                     # until the user picks the other one
+        self.assertEqual(self.c.address_of('Lena'), 'lenawu@example.com')
+
+    def test_a_bracket_nickname_with_digits_still_finds_the_real_name(self):
+        self.c.learn('verachen@example.com', '陳怡安', 'directory')
+        self.assertEqual(self.c.address_of('陳怡安(QX7Z)'), 'verachen@example.com')
+
+    def test_a_dropped_first_part_of_a_name_still_finds_the_one_person(self):
+        self.c.learn('corakuo@example.com', 'Cora Kuo', 'directory')
+        self.assertEqual(self.c.address_of('小 Cora'), 'corakuo@example.com')
+
+    def test_a_bare_nickname_alias_does_not_hijack_a_precise_name(self):
+        self.c.learn('lenawu@example.com', '吳雅婷', 'directory')
+        self.c.learn('lenacheng@example.com', '鄭家宜', 'directory')            # her name holds no "lena"
+        self.c.learn_alias('Lena', 'lenacheng@example.com')                   # the user's pick for the bare nickname
+        self.assertEqual(self.c.address_of('吳雅婷(lena)'), 'lenawu@example.com')  # the real name wins over the alias
+        self.assertEqual(self.c.address_of('鄭家宜(lena)'), 'lenacheng@example.com')
+        self.assertEqual(self.c.address_of('Lena'), 'lenacheng@example.com')  # the bare pick still stands
+
+
+class MergePeopleByEmail(unittest.TestCase):
+    """briefs.add_name: two spellings that resolve to the same company address are one person, kept under the
+    fuller spelling; names with no address, or different addresses, are never merged (2026-11-19)."""
+
+    def setUp(self):
+        import contacts
+        import briefs
+        self.c, self.b = contacts, briefs
+        contacts.CONTACTS.unlink(missing_ok=True)
+        contacts.learn('lenawu@example.com', '吳雅婷', 'directory')
+
+    def tearDown(self):
+        self.c.CONTACTS.unlink(missing_ok=True)
+
+    def test_same_address_different_spellings_collapse_to_the_fuller_name(self):
+        self.c.learn_alias('lena', 'lenawu@example.com')                    # the user's pick for the bare nickname
+        self.assertEqual(self.b.add_name(['吳雅婷'], 'Lena'), ['吳雅婷'])       # merged; the fuller spelling stays
+        self.assertEqual(self.b.add_name(['Lena'], '吳雅婷(lena)'), ['吳雅婷(lena)'])  # the one with more keys wins
+
+    def test_unresolved_or_different_people_are_not_merged(self):
+        self.assertEqual(self.b.add_name(['Unknown A'], 'Unknown B'), ['Unknown A', 'Unknown B'])
+        self.c.learn('other@example.com', '王大明', 'directory')
+        self.assertEqual(self.b.add_name(['吳雅婷'], '王大明'), ['吳雅婷', '王大明'])
+
+    def test_a_duplicate_already_in_the_list_is_collapsed_when_a_third_spelling_is_added(self):
+        self.c.learn_alias('lena', 'lenawu@example.com')
+        start = ['Lena', '吳雅婷']                                             # two spellings of one person, e.g. added offline
+        self.assertEqual(self.b.add_name(start, '吳雅婷(lena)'), ['吳雅婷(lena)'])  # all collapse to one, the fuller
+
 
 MINUTES_WITH_PURPOSE = MINUTES.replace('## 二、討論摘要', '## 二、會議目的\n\n確認 10 月社群活動的預算與 KOL 名單，作為下週對外報價的依據。\n\n## 三、討論摘要')
 

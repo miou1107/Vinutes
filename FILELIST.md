@@ -14,7 +14,7 @@
 | `references/glossary.md` | Common speech-recognition mistakes and their correct spelling |
 | `recorder/Capture.swift` | What a recording hears: the chosen microphone and the sound the Mac plays (an online meeting's other side, followed when its sample rate changes), mixed into 錄音.caf beside me.caf and other.caf |
 | `recorder/tests/capture_tests.swift` | Tests of the mix, of noticing a changed sample rate, and of when to build a stopped tap again: `swiftc -parse-as-library -o /tmp/capture_tests recorder/Capture.swift recorder/tests/capture_tests.swift && /tmp/capture_tests` |
-| `recorder/MenuPanel.swift` | The panel under the menu-bar icon: the big round button that starts and stops the recording, pause, the last three meetings, All meetings, Usage, Settings and Quit, the version and its update button |
+| `recorder/MenuPanel.swift` | The panel under the menu-bar icon: the big round button that starts and stops the recording, pause, the last three meetings, All meetings, Usage, Settings and Quit, the version and its update button; its height follows what it shows |
 | `recorder/MeetingRecorder.swift` | The menu-bar app: recording, pause and shortcuts, the floating bar with its level bars and live captions, notifications, the meeting window |
 | `recorder/Captions.swift` | The live-caption helper (built as Contents/MacOS/VinutesCaptions): reads the recording as it grows and runs Apple's on-device transcriber; logs to ~/Library/Logs/Vinutes/captions.log |
 | `recorder/app/` | The meeting window's page (`index.html`, `app.css`, `app.js`, `docblink.js`, `docfind.js`), copied into the app when it is built |

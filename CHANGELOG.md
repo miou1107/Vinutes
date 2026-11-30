@@ -1,5 +1,9 @@
 # Changelog
 
+## v0.4.39 (2026-11-30)
+
+- The menu bar panel is as tall as what it shows. Opened after a recording, it kept the height it had while recording (with the time, the bars and the pause button), and the 開始錄音 line and its ⌃⌥R slid down over the recent meetings. It now takes its height again each time it opens and while it is open, so a recording that starts or ends resizes it. The panel was also 16 points too short on a plain open, which cut into the version line at the bottom.
+
 ## v0.4.38 (2026-11-22)
 
 - The minutes can carry charts. When a paragraph of the discussion has numbers worth comparing, steps in order, or systems and how they connect, the AI may describe a bar, pie, flow or architecture chart for it, at most three per meeting; Vinutes draws it on the Mac (nothing to install) and puts it under that paragraph, in the Google Doc, the Word file and the meeting window. A comparison of two or three options is written as a table the Doc can edit. When you change the words above a chart and save, in the Doc or in the window, Vinutes asks the AI for the chart's new numbers in the background and puts the new picture in the Doc where the old one was. A chart is a picture because Google Docs' own charts come from a spreadsheet and cannot be put into a Doc by a program. The design is `prototypes/minutes-charts.html`.

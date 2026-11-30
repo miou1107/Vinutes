@@ -229,6 +229,19 @@ final class MenuPanel: NSObject, NSPopoverDelegate {
         let key = jobs.map { "\($0.name) \($0.step) \($0.title) \($0.sent)" }.joined(separator: "|")
         if key != recentKey { recentKey = key; fillRecent(Array(jobs)) }
         refreshVersion(recording: rec)
+        fitSize()
+    }
+
+    /// The panel is as tall as what it shows: taller while a recording runs (time, bars, pause, a yellow note),
+    /// shorter after. The popover keeps the last size it had otherwise: opened after a recording, the words under
+    /// the round button slid down over the recent meetings (Vin 2026-11-30), and even a fresh panel was 16 points
+    /// short, cutting the version line.
+    private func fitSize() {
+        guard let view = popover.contentViewController?.view else { return }
+        view.layoutSubtreeIfNeeded()
+        let fit = view.fittingSize
+        let size = NSSize(width: ceil(fit.width), height: ceil(fit.height))     // whole points: no resize every second
+        if popover.contentSize != size { popover.contentSize = size }
     }
 
     private var recentKey: String?
@@ -283,6 +296,7 @@ final class MenuPanel: NSObject, NSPopoverDelegate {
             guard let self, code == 0, let obj = lastObject(out, prefix: "JSON ") else { return }
             self.newest = (obj["update"] as? Bool ?? false) ? (obj["newest"] as? String ?? "") : ""
             self.refreshVersion(recording: self.owner?.recording ?? false)
+            self.fitSize()                        // the update button makes the last line taller
         }
     }
 

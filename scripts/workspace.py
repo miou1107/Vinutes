@@ -219,7 +219,7 @@ NOTE_LABELS = {'host': r'主持人|主席|召集人|host|organizer|chair',
 NOTE_LINE = re.compile(r'\s*(?P<label>[^:：]{1,20}?)\s*[:：]\s*(?P<value>.*?)\s*$')
 NOTE_SPLIT = re.compile(r'[、,，;；/／]+')
 NOT_A_NAME = re.compile(r'://|@|^www\.', re.I)       # a meeting link or an address on the line, not a person or a unit
-NO_VALUE = re.compile(r'(無|沒有|没有|未定|不適用|none|nil|n/?a|[-—－–_/／xX]+)', re.I)   # 參與部門：無 is no department (2026-12-11)
+NO_VALUE = re.compile(r'(?:無|暫無|沒有|没有|未定|待定|不適用|none|tbd|n/a|[-—－–_/／]+)[。.、]?', re.I)   # 參與部門：無 is no department (2026-12-11)
 
 
 def describe(ev: dict) -> dict:

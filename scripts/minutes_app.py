@@ -1074,6 +1074,8 @@ def cmd_people(job: Job, action: str, name: str, group: str = ''):
     if action == 'remove_silent':                     # nobody on it has a voice, so no voice gets its letter back
         gone = silent_people(job)
         names = [n for n in names if not any(same_name(n, g) for g in gone)]
+        if not names:                                 # no voice is named yet: everyone looks silent
+            sys.exit(t('people_remove_silent_empty'))
         data['added'] = [n for n in added if not any(same_name(n, g) for g in gone)]
         write_json(job.dir / MEETING_PEOPLE, data)
         if gone:

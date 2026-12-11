@@ -219,6 +219,7 @@ NOTE_LABELS = {'host': r'主持人|主席|召集人|host|organizer|chair',
 NOTE_LINE = re.compile(r'\s*(?P<label>[^:：]{1,20}?)\s*[:：]\s*(?P<value>.*?)\s*$')
 NOTE_SPLIT = re.compile(r'[、,，;；/／]+')
 NOT_A_NAME = re.compile(r'://|@|^www\.', re.I)       # a meeting link or an address on the line, not a person or a unit
+NO_VALUE = re.compile(r'(無|沒有|没有|未定|不適用|none|nil|n/?a|[-—－–_/／xX]+)', re.I)   # 參與部門：無 is no department (2026-12-11)
 
 
 def describe(ev: dict) -> dict:
@@ -235,7 +236,9 @@ def describe(ev: dict) -> dict:
         key = next((k for k, pat in NOTE_LABELS.items() if re.fullmatch(pat, m.group('label'), re.I)), None)
         if not key:
             continue
-        values = [v.strip() for v in NOTE_SPLIT.split(m.group('value')) if v.strip() and not NOT_A_NAME.search(v)]
+        value = '' if NO_VALUE.fullmatch(m.group('value').strip()) else m.group('value')   # N/A is one word, not N and A
+        values = [v.strip() for v in NOTE_SPLIT.split(value) if v.strip() and not NOT_A_NAME.search(v)
+                  and not NO_VALUE.fullmatch(v.strip())]
         if key == 'host':
             found['host'] = found['host'] or (values[0] if values else '')
         else:

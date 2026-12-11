@@ -29,7 +29,7 @@
 | `scripts/briefs.py` | Each project's brief: its people with what they do, terms and how the transcript mishears them, background; what the AI reads before writing minutes |
 | `scripts/contacts.py` | The addresses Vinutes knows for the mail's recipients: the company directory (once a day), calendar invitees, people mailed before; a name to its address, and the people offered while typing |
 | `scripts/scores.py` | The score of each meeting's minutes: the AI's check against the transcript once the minutes are written, then the user's edits when the mail is sent; what lost points and how to do better |
-| `scripts/minutes_app.py` | Everything the meeting window asks for: the list, syncing the Doc, saving edits, AI rewrites, comments, history, skipping a blank nobody will fill, learning from the user's edits, the mail's purpose and highlights from the minutes as edited, archiving and deleting meetings, projects and tags |
+| `scripts/minutes_app.py` | Everything the meeting window asks for: the list, syncing the Doc, saving edits, AI rewrites, comments, history, skipping a blank nobody will fill, learning from the user's edits, the mail's purpose and highlights from the minutes as edited, archiving and deleting meetings, projects and tags, taking everyone who did not speak off the attendees |
 | `scripts/ai_runner.py` | Runs Claude Code, Codex or Antigravity, each sandboxed to one meeting's folder; installs each with its maker's own script |
 | `scripts/transcribe.py` | Turns a recording into a transcript on the Mac (Whisper, or Qwen3-ASR for Chinese meetings when the user chose it and downloaded it); audio is not uploaded. Reuses the pieces transcribed during the recording and does only the rest |
 | `scripts/live_transcribe.py` | Runs beside the recording: transcribes it in pieces of about five minutes, cut at quiet moments, while the meeting goes on, with the voice prints of each piece's lines, so little is left to do after Stop |
@@ -49,7 +49,7 @@
 | `scripts/md_to_docx.py` | Lays the minutes out as a Word file |
 | `scripts/md_to_gdoc.py` | Publishes the minutes as a Google Doc, updating the same Doc each time |
 | `scripts/gdoc_to_md.py` | Pulls a Google Doc back as Markdown |
-| `scripts/workspace.py` | Gmail, Calendar and the company directory: reading, sending, invitations, and which calendar event a recording was |
+| `scripts/workspace.py` | Gmail, Calendar and the company directory: reading, sending, invitations, and which calendar event a recording was (a note's 無 or N/A is no value) |
 | `scripts/usage.py` | What each meeting used (AI runs and tokens, Google requests, mail, audio): the record in `usage/`, the one-time fill-in from older meetings' logs, and a month by day and by project |
 | `scripts/vlog.py` | The scripts' log: one start and one end line per run in ~/Library/Logs/Vinutes/scripts.log, under 5 MB plus one older file |
 | `scripts/notify.py` | Sends the Doc link through Google Docs sharing when Gmail is not available |

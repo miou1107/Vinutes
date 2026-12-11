@@ -639,3 +639,5 @@ input, textarea, select { font: inherit; color: var(--text); -webkit-user-select
 .mi.drop:hover { background: var(--red-bg); }
 .pgone { display: flex; align-items: center; gap: 8px; font-size: 12px; color: var(--muted); }
 .silent { padding: 2px; }
+.silent .shead { display: flex; align-items: center; margin-bottom: 4px; }
+.silent .shead span { flex: 1; }

@@ -1,0 +1,68 @@
+<!doctype html>
+<html lang="zh-Hant">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>移除全部沒有發言的人</title>
+<style>
+  :root { --muted:#6b7280; --blue:#1a73e8; --blue-bg:#e8f0fe; --blue-line:#c6dafc; --line:#e5e7eb; }
+  body { margin:0; padding:24px 16px; background:#f5f6f8; font:14px/1.5 -apple-system, "PingFang TC", sans-serif; color:#1f2937; }
+  .wrap { display:flex; gap:24px; flex-wrap:wrap; justify-content:center; }
+  .col { width:340px; max-width:100%; }
+  .tag { display:inline-block; font-size:12px; font-weight:600; padding:3px 10px; border-radius:10px; margin-bottom:8px; }
+  .asis .tag { background:#fde8e8; color:#b42318; }
+  .tobe .tag { background:#e3f4ea; color:#137333; }
+  .panel { background:#fff; border-radius:10px; padding:14px; }
+  .asis .panel { border:2px solid #f3b4b4; }
+  .tobe .panel { border:2px solid #9ed8b4; }
+  .card { border:1px solid var(--line); border-radius:8px; padding:8px 10px; margin-bottom:8px; font-size:13px; }
+  .card b { color:#111; }
+  .chip { display:inline-block; font-size:12px; font-weight:600; padding:1px 8px; border-radius:6px; margin-right:6px; }
+  .shead { display:flex; align-items:center; font-size:12px; color:var(--muted); margin:10px 0 4px; }
+  .shead span { flex:1; }
+  .rmall { all:unset; cursor:pointer; font-size:12px; color:var(--blue); }
+  .rmall:hover { text-decoration:underline; }
+  .tchip { display:inline-flex; align-items:center; gap:4px; height:22px; padding:0 6px 0 9px; border-radius:11px; border:1px solid var(--blue-line); background:var(--blue-bg); color:var(--blue); font-size:12px; margin:0 4px 4px 0; }
+  .tchip i { font-style:normal; opacity:.7; }
+  .hl { outline:2px solid #e53935; outline-offset:2px; border-radius:4px; }
+  .dlg { margin-top:12px; border:1px solid var(--line); border-radius:10px; padding:14px; box-shadow:0 6px 20px rgba(0,0,0,.12); background:#fff; }
+  .dlg p { margin:0 0 12px; font-weight:600; }
+  .btns { display:flex; justify-content:flex-end; gap:8px; }
+  .btns span { font-size:13px; padding:4px 14px; border-radius:6px; border:1px solid var(--line); }
+  .btns .go { background:#d93025; color:#fff; border-color:#d93025; }
+  .note { font-size:12px; color:var(--muted); margin-top:6px; }
+</style>
+</head>
+<body>
+<div class="wrap">
+  <div class="col asis">
+    <span class="tag">目前的畫面</span>
+    <div class="panel">
+      <div class="card"><span class="chip" style="background:#e8f0fe;color:#1a73e8">講者 A</span><b>王小明</b></div>
+      <div class="card"><span class="chip" style="background:#fdecea;color:#c5221f">講者 B</span><b>李小華</b></div>
+      <div class="shead"><span>沒有發言：</span></div>
+      <div>
+        <span class="tchip">陳大文<i>✕</i></span><span class="tchip">林美玲<i>✕</i></span><span class="tchip">張志強<i>✕</i></span><span class="tchip">黃雅婷<i>✕</i></span><span class="tchip">吳建宏<i>✕</i></span><span class="tchip">劉家豪<i>✕</i></span><span class="tchip">蔡佳穎<i>✕</i></span><span class="tchip">鄭宇翔<i>✕</i></span><span class="tchip">許怡君<i>✕</i></span>
+      </div>
+      <div class="note">一次只能刪一位</div>
+    </div>
+  </div>
+  <div class="col tobe">
+    <span class="tag">調整後的畫面</span>
+    <div class="panel">
+      <div class="card"><span class="chip" style="background:#e8f0fe;color:#1a73e8">講者 A</span><b>王小明</b></div>
+      <div class="card"><span class="chip" style="background:#fdecea;color:#c5221f">講者 B</span><b>李小華</b></div>
+      <div class="shead"><span>沒有發言：</span><button class="rmall hl">移除全部</button></div>
+      <div>
+        <span class="tchip">陳大文<i>✕</i></span><span class="tchip">林美玲<i>✕</i></span><span class="tchip">張志強<i>✕</i></span><span class="tchip">黃雅婷<i>✕</i></span><span class="tchip">吳建宏<i>✕</i></span><span class="tchip">劉家豪<i>✕</i></span><span class="tchip">蔡佳穎<i>✕</i></span><span class="tchip">鄭宇翔<i>✕</i></span><span class="tchip">許怡君<i>✕</i></span>
+      </div>
+      <div class="dlg">
+        <p>移除 9 位沒有發言的人？</p>
+        <div class="btns"><span>取消</span><span class="go">移除</span></div>
+      </div>
+      <div class="note">移除後，與會人員只留有發言的人</div>
+    </div>
+  </div>
+</div>
+</body>
+</html>

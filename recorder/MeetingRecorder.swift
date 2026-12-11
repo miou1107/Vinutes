@@ -2041,10 +2041,12 @@ final class ManagerWindow: NSObject, NSWindowDelegate, WKNavigationDelegate, WKU
             let line = (args["line"] as? NSNumber).map { [String($0.intValue)] } ?? []
             app(["speaker", dir.path, group, name] + line, done)
         case "people":
-            // 人員: add someone to the meeting, take someone off, or a voice's guessed name (with its letter)
+            // 人員: add someone to the meeting, take someone off, take off everyone who did not speak (移除全部),
+            // or a voice's guessed name (with its letter)
             let action = args["action"] as? String ?? ""
             let name = (args["name"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
             let group = args["group"] as? String ?? ""
+            if action == "remove_silent" { return app(["people", dir.path, action, ""], done) }
             guard action == "add" || action == "remove", !name.isEmpty, name.count <= 30,
                   group.isEmpty || group.range(of: #"^[A-Z]$"#, options: .regularExpression) != nil else {
                 return done(false, ["message": tr("err.speakerName")])

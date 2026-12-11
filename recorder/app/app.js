@@ -1521,14 +1521,37 @@ function peopleHTML(people) {
   });
   const silent = d.silent || [];                   // the server tells names apart (陳怡君（Jessie） is Jessie)
   return `${calendarHTML()}<div class="phead">${esc(t('people_voices_n', voices.length))}</div>${cards.join('')}
-    ${silentHTML(silent, busy)}${learnedHTML()}${offHTML()}`;
+    ${silentHTML(silent, busy, silent.length < (d.people || []).length)}${learnedHTML()}${offHTML()}`;
 }
 
-// the people listed who did not speak, each with ✕ to take them off this meeting (a name added by mistake, Vin 2026-10-20)
-function silentHTML(names, busy) {
+// the people listed who did not speak, each with ✕ to take them off this meeting (a name added by mistake, Vin 2026-10-20),
+// and 移除全部 to take them all off at once (a meeting of three listed 21 people, Vin 2026-12-11; prototypes/silent-remove-all.html)
+// 移除全部 shows once someone has spoken: before any voice is named everyone looks silent
+function silentHTML(names, busy, someoneSpoke) {
   if (!names.length) return '';
-  return `<div class="pmin silent">${esc(t('people_silent_list', ''))}${names.map((n) =>
+  return `<div class="pmin silent"><div class="shead"><span>${esc(t('people_silent_list', ''))}</span>
+    ${someoneSpoke ? `<button class="plink" id="rmSilent"${busy ? ' disabled' : ''}>${esc(t('people_remove_all'))}</button>` : ''}</div>${names.map((n) =>
     `<span class="tchip">${esc(n)}<button data-rmp="${esc(n)}" title="${esc(t('remove'))}" aria-label="${esc(t('remove'))}"${busy ? ' disabled' : ''}>${ICON.xs}</button></span>`).join('')}</div>`;
+}
+
+function openRemoveSilent() {
+  if (!(S.d.silent || []).length) return;
+  S.sheet = 'rmsilent';
+  placeDoc();
+  renderRemoveSilent();
+}
+
+function renderRemoveSilent() {
+  const n = (S.d.silent || []).length;
+  if (!n) { closeSheet(); return; }
+  $('#sheet').innerHTML = `<div class="veil"><div class="sheet confirm" role="alertdialog" aria-label="${esc(t('people_remove_all_title', n))}">
+    <h3>${esc(t('people_remove_all_title', n))}</h3>
+    <div class="dfoot"><button class="btn ghost" id="rmsCancel">${esc(t('cancel'))}</button>
+      <button class="btn danger-fill" id="rmsGo"${S.peopleBusy || S.busy || aiBusy() || peopleQueued() ? ' disabled' : ''}>${esc(t('remove'))}</button></div>
+  </div></div>`;
+  $('#rmsCancel').addEventListener('click', closeSheet);
+  $('#rmsGo').addEventListener('click', () => { closeSheet(); peopleCall('people', { action: 'remove_silent' }); });
+  $('#rmsCancel').focus();
 }
 
 // What the calendar event's note said about the meeting (a room booking names its host and department instead of
@@ -1661,6 +1684,8 @@ function wirePeople(el) {
   }));
   el.querySelectorAll('.pback').forEach((b) => b.addEventListener('click', () => peopleCall('dropVoice', { group: b.dataset.g, back: true })));
   el.querySelectorAll('[data-rmp]').forEach((b) => b.addEventListener('click', () => peopleCall('people', { action: 'remove', name: b.dataset.rmp })));
+  const all = el.querySelector('#rmSilent');
+  if (all) all.addEventListener('click', openRemoveSilent);
   const input = $('#pIn');
   if (!input) return;
   const list = $('#pAc');
@@ -2549,6 +2574,7 @@ function setLang(lang) {
   else if (S.sheet === 'mail') renderMail();
   else if (S.sheet === 'delete') renderDelete();
   else if (S.sheet === 'project') renderProject();
+  else if (S.sheet === 'rmsilent') renderRemoveSilent();
   else if (S.sheet === 'transcript') {
     const v = $('#vinput');
     openTranscript({ ask: S.tAsk, typed: v ? v.value : '' });

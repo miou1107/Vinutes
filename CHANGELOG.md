@@ -1,5 +1,10 @@
 # Changelog
 
+## v0.4.40 (2026-12-11)
+
+- A meeting booked with 參與部門：無 in the calendar note no longer lists a crowd of people who were never there. Vinutes read 無 as a department named 無, learned who attended one such meeting, and brought those people into every later meeting whose note also said 無: a three-person meeting showed 21 people under 沒有發言. 無, 暫無, 沒有, 未定, 待定, 不適用, N/A, TBD and a lone dash now mean no host, department or attendee, in new notes and in ones already saved.
+- 移除全部 next to 沒有發言 in the People tab takes everyone who did not speak off the attendees at once, after one confirmation. The people who spoke and the names picked for the voices stay. The link shows once at least one voice has a name, since before that everyone looks silent. Meetings that already show the extra people are cleaned this way. The design is `prototypes/silent-remove-all.html`.
+
 ## v0.4.39 (2026-11-30)
 
 - The menu bar panel is as tall as what it shows. Opened after a recording, it kept the height it had while recording (with the time, the bars and the pause button), and the 開始錄音 line and its ⌃⌥R slid down over the recent meetings. It now takes its height again each time it opens and while it is open, so a recording that starts or ends resizes it. The panel was also 16 points too short on a plain open, which cut into the version line at the bottom.

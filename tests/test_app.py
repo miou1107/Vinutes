@@ -2699,6 +2699,10 @@ class Departments(unittest.TestCase):
         self.assertEqual(minutes_app.calendar_payload(job), {**self.EMPTY, 'host': '黃建國(Vin)'})
         minutes_app.cmd_people(job, 'add', 'Alan')                              # and it teaches 無 nobody
         self.assertEqual(minutes_app.roster(['無'])[0], ['Bob', 'Cindy'])
+        # a note saved before the fix that also named 無 as its host and attendee
+        old_note = {**self.NOTE, 'host': '無', 'departments': ['無'], 'participants': ['無', 'N/A']}
+        job = self.job('20261212-150000', {**old_note, 'start': '2026-12-12T15:00:00+08:00'}, md=MINUTES.replace('Amy、Kai', '[__]'))
+        self.assertEqual(minutes_app.calendar_of(job), {'host': '', 'departments': [], 'participants': []})
 
     def test_the_next_meeting_of_the_department_starts_with_the_roster(self):
         first = self.job('20261020-150000', self.NOTE)
@@ -3129,6 +3133,8 @@ class CalendarPick(unittest.TestCase):
         self.assertEqual(workspace.describe({'description': '參與人員:\n主持人：\n參與部門:  '}), empty)
         self.assertEqual(workspace.describe({}), empty)
         self.assertEqual(workspace.describe({'description': '主持人：無\n參與部門：無\n參與人員：N/A'}), empty)   # 2026-12-11
+        self.assertEqual(workspace.describe({'description': '參與部門：暫無。\n參與人員：TBD'}), empty)
+        self.assertEqual(workspace.describe({'description': '參與部門：NA'})['departments'], ['NA'])   # a real name
         # a meeting link, an address, HTML list items: never a department or a person
         self.assertEqual(workspace.describe({'description': 'Teams: https://teams.microsoft.com/l/meetup-join/abc\n'
                                                             'Attendees: amy@example.com; Kai Lee\n參與部門: 數據課'}),
@@ -3634,6 +3640,17 @@ class MeetingPeople(unittest.TestCase):
         self.assertEqual(minutes_app.speakers_shown(self.job())['B'], 'Mia')    # the voices keep their names
         minutes_app.cmd_people(self.job(), 'remove_silent', '')                  # again: nothing left to take off
         self.assertEqual(minutes_app.meeting_people(self.job()), ['Mia'])
+
+    def test_removing_everyone_silent_waits_until_a_voice_is_named(self):
+        # with no voice named everyone looks silent: 移除全部 would empty the list and leave the minutes' line as it was
+        minutes_app.cmd_people(self.job(), 'add', 'Lily')
+        with self.assertRaises(SystemExit):
+            minutes_app.cmd_people(self.job(), 'remove_silent', '')
+        self.assertEqual(minutes_app.meeting_people(self.job()), ['Leo', 'Amy', 'Kai', 'Lily'])
+        minutes_app.cmd_speaker(self.job(), 'B', 'Lily')
+        minutes_app.cmd_people(self.job(), 'remove_silent', '')
+        self.assertEqual(minutes_app.meeting_people(self.job()), ['Lily'])
+        self.assertEqual(json.loads((self.job_dir / minutes_app.MEETING_PEOPLE).read_text())['added'], ['Lily'])
 
     def test_someone_who_spoke_is_not_listed_as_silent_under_another_spelling(self):
         minutes_app.save_meeting_people(self.job(), ['Jessie', 'Amy'])

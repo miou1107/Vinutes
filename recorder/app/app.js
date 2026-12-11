@@ -1521,15 +1521,16 @@ function peopleHTML(people) {
   });
   const silent = d.silent || [];                   // the server tells names apart (陳怡君（Jessie） is Jessie)
   return `${calendarHTML()}<div class="phead">${esc(t('people_voices_n', voices.length))}</div>${cards.join('')}
-    ${silentHTML(silent, busy)}${learnedHTML()}${offHTML()}`;
+    ${silentHTML(silent, busy, silent.length < (d.people || []).length)}${learnedHTML()}${offHTML()}`;
 }
 
 // the people listed who did not speak, each with ✕ to take them off this meeting (a name added by mistake, Vin 2026-10-20),
 // and 移除全部 to take them all off at once (a meeting of three listed 21 people, Vin 2026-12-11; prototypes/silent-remove-all.html)
-function silentHTML(names, busy) {
+// 移除全部 shows once someone has spoken: before any voice is named everyone looks silent
+function silentHTML(names, busy, someoneSpoke) {
   if (!names.length) return '';
   return `<div class="pmin silent"><div class="shead"><span>${esc(t('people_silent_list', ''))}</span>
-    <button class="plink" id="rmSilent"${busy ? ' disabled' : ''}>${esc(t('people_remove_all'))}</button></div>${names.map((n) =>
+    ${someoneSpoke ? `<button class="plink" id="rmSilent"${busy ? ' disabled' : ''}>${esc(t('people_remove_all'))}</button>` : ''}</div>${names.map((n) =>
     `<span class="tchip">${esc(n)}<button data-rmp="${esc(n)}" title="${esc(t('remove'))}" aria-label="${esc(t('remove'))}"${busy ? ' disabled' : ''}>${ICON.xs}</button></span>`).join('')}</div>`;
 }
 
@@ -1546,7 +1547,7 @@ function renderRemoveSilent() {
   $('#sheet').innerHTML = `<div class="veil"><div class="sheet confirm" role="alertdialog" aria-label="${esc(t('people_remove_all_title', n))}">
     <h3>${esc(t('people_remove_all_title', n))}</h3>
     <div class="dfoot"><button class="btn ghost" id="rmsCancel">${esc(t('cancel'))}</button>
-      <button class="btn danger-fill" id="rmsGo">${esc(t('remove'))}</button></div>
+      <button class="btn danger-fill" id="rmsGo"${S.peopleBusy || S.busy || aiBusy() || peopleQueued() ? ' disabled' : ''}>${esc(t('remove'))}</button></div>
   </div></div>`;
   $('#rmsCancel').addEventListener('click', closeSheet);
   $('#rmsGo').addEventListener('click', () => { closeSheet(); peopleCall('people', { action: 'remove_silent' }); });

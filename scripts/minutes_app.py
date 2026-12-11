@@ -890,10 +890,12 @@ def project_roster_key(project: str) -> str:
 
 def calendar_of(job: Job) -> dict:
     """What the picked calendar event's note said (workspace.describe), as 行事曆.json keeps it."""
+    from workspace import NO_VALUE                    # a note saved before 參與部門：無 meant no department (2026-12-11)
     data = read_json(job.dir / '行事曆.json')
-    return {'host': data.get('host') if isinstance(data.get('host'), str) else '',
-            'departments': [d for d in (data.get('departments') or []) if isinstance(d, str) and d],
-            'participants': [p for p in (data.get('participants') or []) if isinstance(p, str) and p]}
+    real = lambda v: isinstance(v, str) and v.strip() and not NO_VALUE.fullmatch(v.strip())
+    return {'host': data.get('host') if real(data.get('host')) else '',
+            'departments': [d for d in (data.get('departments') or []) if real(d)],
+            'participants': [p for p in (data.get('participants') or []) if real(p)]}
 
 
 def job_label(job: Job) -> str:
@@ -1059,16 +1061,24 @@ def people_change(job: Job, names: list[str], renames=()) -> dict:
 
 
 def cmd_people(job: Job, action: str, name: str, group: str = ''):
-    """+ 加人 (add), ✕ (remove), or a guess about a voice the recording could not tell (add with its letter)."""
+    """+ 加人 (add), ✕ (remove), 移除全部 (remove_silent: everyone listed who did not speak), or a guess about a voice
+    the recording could not tell (add with its letter)."""
     name = one_line(name, 30)
-    if not name:
+    if not name and action != 'remove_silent':
         sys.exit(t('people_no_name'))
     project = project_of(job)
     names = meeting_people(job)
     renames = []
     data = read_json(job.dir / MEETING_PEOPLE)
     added = [n for n in data.get('added') or [] if isinstance(n, str)]   # what the user typed in, for the roster
-    if action == 'add':
+    if action == 'remove_silent':                     # nobody on it has a voice, so no voice gets its letter back
+        gone = silent_people(job)
+        names = [n for n in names if not any(same_name(n, g) for g in gone)]
+        data['added'] = [n for n in added if not any(same_name(n, g) for g in gone)]
+        write_json(job.dir / MEETING_PEOPLE, data)
+        if gone:
+            job.log(me(), t('log_people_remove_silent', n=len(gone)), 'speaker')
+    elif action == 'add':
         names = add_name(names, name)
         data['added'] = add_name(added, name)
         write_json(job.dir / MEETING_PEOPLE, data)

@@ -2690,6 +2690,16 @@ class Departments(unittest.TestCase):
         minutes_app.cmd_people(later, 'remove', '許志明(Evan)')                 # and still cannot take off, even its own addition
         self.assertEqual(minutes_app.roster(['數據經濟發展課'])[0], ['黃建國(Vin)', 'Alan', '許志明(Evan)'])
 
+    def test_a_note_that_says_no_department_brings_in_no_roster(self):
+        # 2026-12-11: notes wrote 參與部門：無, and 無 was kept as a department: every such meeting got the same list
+        minutes_app.briefs.save_roster('無', ['Bob', 'Cindy'], '2026-11-24 數據課週會')   # learned before the fix
+        none = {**self.NOTE, 'departments': ['無']}
+        job = self.job('20261211-150000', {**none, 'start': '2026-12-11T15:00:00+08:00'}, md=MINUTES.replace('Amy、Kai', '[__]'))
+        self.assertEqual(minutes_app.meeting_people(job), ['黃建國(Vin)'])
+        self.assertEqual(minutes_app.calendar_payload(job), {**self.EMPTY, 'host': '黃建國(Vin)'})
+        minutes_app.cmd_people(job, 'add', 'Alan')                              # and it teaches 無 nobody
+        self.assertEqual(minutes_app.roster(['無'])[0], ['Bob', 'Cindy'])
+
     def test_the_next_meeting_of_the_department_starts_with_the_roster(self):
         first = self.job('20261020-150000', self.NOTE)
         minutes_app.cmd_people(first, 'add', 'Alan')
@@ -3118,6 +3128,7 @@ class CalendarPick(unittest.TestCase):
         empty = {'host': '', 'departments': [], 'participants': []}
         self.assertEqual(workspace.describe({'description': '參與人員:\n主持人：\n參與部門:  '}), empty)
         self.assertEqual(workspace.describe({}), empty)
+        self.assertEqual(workspace.describe({'description': '主持人：無\n參與部門：無\n參與人員：N/A'}), empty)   # 2026-12-11
         # a meeting link, an address, HTML list items: never a department or a person
         self.assertEqual(workspace.describe({'description': 'Teams: https://teams.microsoft.com/l/meetup-join/abc\n'
                                                             'Attendees: amy@example.com; Kai Lee\n參與部門: 數據課'}),
@@ -3611,6 +3622,18 @@ class MeetingPeople(unittest.TestCase):
         self.assertEqual([v['name'] for v in minutes_app.voices_view(self.job())], ['', ''])
         self.assertNotIn('Mia', minutes_app.meeting_people(self.job()))   # she doesn't come back by herself
         self.assertEqual(minutes_app.speakers_shown(self.job())['B'], '')
+
+    def test_removing_everyone_silent_keeps_the_people_who_spoke(self):
+        # 2026-12-11: a meeting of three listed 21 people who never spoke; 移除全部 takes them off at once
+        minutes_app.cmd_speaker(self.job(), 'B', 'Mia')
+        self.assertEqual(minutes_app.silent_people(self.job()), ['Leo', 'Amy', 'Kai'])
+        minutes_app.cmd_people(self.job(), 'remove_silent', '')
+        self.assertEqual(minutes_app.meeting_people(self.job()), ['Mia'])
+        self.assertEqual(minutes_app.silent_people(self.job()), [])
+        self.assertIn('與會人員：Mia\n', self.md_path.read_text(encoding='utf-8'))
+        self.assertEqual(minutes_app.speakers_shown(self.job())['B'], 'Mia')    # the voices keep their names
+        minutes_app.cmd_people(self.job(), 'remove_silent', '')                  # again: nothing left to take off
+        self.assertEqual(minutes_app.meeting_people(self.job()), ['Mia'])
 
     def test_someone_who_spoke_is_not_listed_as_silent_under_another_spelling(self):
         minutes_app.save_meeting_people(self.job(), ['Jessie', 'Amy'])

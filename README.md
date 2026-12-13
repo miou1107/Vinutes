@@ -43,7 +43,7 @@ The meetings in these pictures are made up.
 
 ## Languages
 
-**The app** follows your Mac's language: Traditional Chinese if Chinese comes first in System Settings > Language & Region, English otherwise. Pick English or Traditional Chinese under Settings > App Language in the menu bar, or at the top of the setup checklist; Same as Mac goes back to following the Mac.
+**The app** follows your Mac's language: Traditional Chinese if Chinese comes first in System Settings > Language & Region, English otherwise. Pick English or Traditional Chinese under Settings > App Language, in the menu bar or in the meeting window's corner, or at the top of the setup checklist; Same as Mac goes back to following the Mac.
 
 **The meeting.** Vinutes listens to the start, middle and end of each recording and decides which language was spoken. If your meetings are always in one language, pick it under Settings > Meeting Language and Vinutes stops guessing.
 
@@ -91,7 +91,7 @@ If you have worked on a project with Claude Code in its folder, Claude can draft
 
 ## Update
 
-When a newer version is on GitHub, the meeting window shows an update button. Settings > Check for Updates in the menu bar looks at once. You can also update by hand:
+When a newer version is on GitHub, the meeting window shows an update button. Settings > Check for Updates, in the menu bar or in the meeting window's corner, looks at once. You can also update by hand:
 
 ```bash
 git -C ~/Vinutes pull && ~/Vinutes/recorder/install.sh

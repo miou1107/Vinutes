@@ -352,7 +352,7 @@ function renderSide() {
     ${S.picking ? `<div class="pickbar"><span>${esc(t('picked', S.picked.size))}</span>
       <button class="btn ghost" id="pickArchive"${S.picked.size ? '' : ' disabled'}>${esc(t(S.proj === ARCHIVED ? 'unarchive' : 'archive'))}</button>
       <button class="btn ghost danger" id="pickDelete"${S.picked.size ? '' : ' disabled'}>${esc(t('delete'))}</button></div>`
-      : usageEntry() + '<div class="ver" id="ver"></div>'}`;
+      : usageEntry() + settingsEntry() + '<div class="ver" id="ver"></div>'}`;
   side.querySelector('.sidelist').scrollTop = scrolled;
   renderVersion();
   $('#pickBtn').addEventListener('click', () => { S.picking = !S.picking; S.picked = new Set(); renderSide(); });

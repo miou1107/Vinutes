@@ -1,5 +1,9 @@
 # Changelog
 
+## v0.4.42 (2026-12-13)
+
+- The words in a chart stay whole and inside their boxes. A flow chart cut a step's name after 12 characters and its note after 14, so 提交 Google Search Console showed as 提交 Google Se, and a long name ran out of its box over the arrows or past the edge of the picture. A step's name now keeps up to 24 characters and its note up to 30; words that do not fit a box go on to the next line, an English word stays whole, and the boxes in a row grow together to hold them. Five or six steps are drawn as two rows of three, so each box is wider. A bar chart's long names and a pie chart's legend wrap the same way instead of running off the picture. Charts already in the minutes look the same until they are drawn again.
+
 ## v0.4.41 (2026-12-13)
 
 - The meeting window has its own 設定 (Settings), under 用量統計 in the list's corner. It opens the same menu as the gear in the menu bar panel, just above the row: the setup checklist, open at login, the app and meeting languages, the microphone, the recordings folder and Check for Updates. Until now these were only in the menu bar panel. A second click while the menu is open does not open another one. The design is `prototypes/settings-entry.html`.

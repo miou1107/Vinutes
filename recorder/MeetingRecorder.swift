@@ -2100,6 +2100,18 @@ final class ManagerWindow: NSObject, NSWindowDelegate, WKNavigationDelegate, WKU
                 info["recording"] = self?.owner?.recording ?? false
                 done(ok, info)
             }
+        case "settings":
+            // 設定 under 用量統計: the panel's Settings menu, its bottom just above the row the page measured
+            guard let menu = owner?.settingsMenu() else { return done(true, [:]) }
+            let x = (args["x"] as? NSNumber)?.doubleValue ?? 0
+            let top = (args["top"] as? NSNumber)?.doubleValue ?? 0
+            done(true, [:])
+            DispatchQueue.main.async { [weak self] in        // the menu waits for a choice; the page is not kept waiting
+                guard let web = self?.web else { return }
+                let height = menu.size.height
+                let y = web.isFlipped ? top - height - 4 : web.bounds.height - top + height + 4
+                menu.popUp(positioning: nil, at: NSPoint(x: x, y: y), in: web)
+            }
         case "update":
             guard owner?.recording != true else { return done(false, ["message": tr("err.updateWhileRecording")]) }
             app(["update"], done)

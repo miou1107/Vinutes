@@ -13,6 +13,8 @@
 .usebtn:hover { background: var(--hover); }
 .usebtn.on { background: var(--pick); color: var(--blue-ink); font-weight: 600; }
 .usebtn:focus-visible { outline: 2px solid var(--blue); outline-offset: -2px; }
+.usebtn + .usebtn { margin-top: 0; }
+.usebtn svg { flex: none; width: 15px; height: 15px; }
 .usebtn + .ver { margin-top: 2px; }
 
 .usage { height: 100%; overflow: auto; box-sizing: border-box; padding: 22px 32px 28px; display: flex; flex-direction: column; gap: 18px; }

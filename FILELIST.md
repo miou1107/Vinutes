@@ -18,7 +18,7 @@
 | `recorder/MeetingRecorder.swift` | The menu-bar app: recording, pause and shortcuts, the floating bar with its level bars and live captions, notifications, the meeting window |
 | `recorder/Captions.swift` | The live-caption helper (built as Contents/MacOS/VinutesCaptions): reads the recording as it grows and runs Apple's on-device transcriber; logs to ~/Library/Logs/Vinutes/captions.log |
 | `recorder/app/` | The meeting window's page (`index.html`, `app.css`, `app.js`, `docblink.js`, `docfind.js`), copied into the app when it is built |
-| `recorder/app/usage.js`, `usage.css` | 用量統計 (Usage): a month by day or by project, opened from the list's corner and the menu-bar panel |
+| `recorder/app/usage.js`, `usage.css` | 用量統計 (Usage): a month by day or by project, opened from the list's corner and the menu-bar panel; the 設定 row under it opens the panel's Settings menu |
 | `recorder/app/strings.js` | Every word the meeting window shows, in English and Traditional Chinese |
 | `recorder/Info.plist` | The app's name, version and microphone permission text |
 | `recorder/l10n/` | The microphone permission text in English and Chinese (`en.lproj`, `zh-Hant.lproj`) |

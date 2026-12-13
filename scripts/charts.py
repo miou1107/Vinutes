@@ -37,9 +37,70 @@ INK, SOFT, LINE, BOX = '#2b2b30', '#6e6e73', '#d6d6db', '#f2f4f8'
 CAPTION = {'zh-TW': '圖 {n}　{title}', 'en': 'Figure {n}. {title}'}
 
 
+def char_width(c: str) -> float:
+    """How wide one character draws, as a share of the font size."""
+    if ord(c) > 0x2e80:
+        return 1.0
+    if c in 'MWmw@%':
+        return 0.9
+    if c.isupper():
+        return 0.72
+    return 0.3 if c == ' ' else 0.58
+
+
 def text_width(text: str, size: float) -> float:
-    """How wide the text draws: a CJK character is about as wide as the font is tall, others a little over half."""
-    return sum(size if ord(c) > 0x2e80 else size * 0.58 for c in str(text))
+    """How wide the text draws: a CJK character is about as wide as the font is tall, others narrower."""
+    return sum(size * char_width(c) for c in str(text))
+
+
+def is_cjk(c: str) -> bool:
+    return ord(c) > 0x2e80 and c not in CLOSE
+
+
+CLOSE = '，。、：；！？）」』〉》,.;:!?)]'        # never the first thing on a line
+STEP, NOTE, NODE = 24, 30, 16           # the most characters a flow step, its note and an arch box keep
+
+
+def wrap(text, size: float, width: float, most: int = 3) -> list[str]:
+    """The words as lines no wider than `width` at this font size (2026-12-13: Vin saw words cut off and running
+    out of the boxes). Chinese breaks between any two characters, an English word stays whole when it fits a line,
+    punctuation stays with what it follows; past `most` lines the last one ends with an ellipsis."""
+    words = re.sub(r'\s+', ' ', str(text or '')).strip()
+    pieces: list[str] = []
+    for part in re.findall(r'[A-Za-z0-9@#&%+\-_/.\'’]+| |.', words):
+        if pieces and part in CLOSE:
+            if pieces[-1] == ' ':                           # a mark after a space joins the word before the space
+                pieces.pop()
+            if pieces:
+                pieces[-1] += part
+                continue
+        pieces.append(part)
+    lines, line = [], ''
+    for piece in pieces:
+        if text_width(line + piece, size) <= width:
+            line += piece
+            continue
+        if line.strip():
+            lines.append(line.rstrip())
+        line = '' if piece == ' ' else piece
+        if text_width(line, size) > width:                 # a word longer than a whole line: cut it
+            line = ''
+            for ch in piece:
+                if line and text_width(line + ch, size) > width and ch not in CLOSE:
+                    lines.append(line)
+                    line = ''
+                line += ch
+    if line.strip():
+        lines.append(line.rstrip())
+    if (len(lines) > 1 and len(lines[-1]) == 1 and len(lines[-2]) > 2
+            and is_cjk(lines[-1]) and is_cjk(lines[-2][-1]) and is_cjk(lines[-2][-2])):
+        lines[-2], lines[-1] = lines[-2][:-1], lines[-2][-1] + lines[-1]   # no single character alone on a line
+    if len(lines) > most:
+        last = lines[most - 1]
+        while last and text_width(last + '…', size) > width:
+            last = last[:-1]
+        lines = lines[:most - 1] + [last.rstrip() + '…']
+    return lines or ['']
 
 
 def esc(text) -> str:
@@ -87,18 +148,18 @@ def checked(spec) -> dict | None:
         steps = []
         for s in spec.get('steps') or []:
             s = s if isinstance(s, dict) else {'label': s}
-            name = label(s.get('label'), 12)
+            name = label(s.get('label'), STEP)
             if name:
-                steps.append({'label': name, 'note': label(s.get('note'), 14)})
+                steps.append({'label': name, 'note': label(s.get('note'), NOTE)})
         if len(steps) < 2 or len(steps) > MOST_ITEMS['flow']:
             return None
         out['steps'] = steps
     else:
-        nodes = list(dict.fromkeys(label(n, 12) for n in spec.get('nodes') or [] if label(n, 12)))
+        nodes = list(dict.fromkeys(label(n, NODE) for n in spec.get('nodes') or [] if label(n, NODE)))
         links = []
         for pair in spec.get('links') or []:
             if isinstance(pair, (list, tuple)) and len(pair) == 2:
-                a, b = label(pair[0], 12), label(pair[1], 12)
+                a, b = label(pair[0], NODE), label(pair[1], NODE)
                 if a in nodes and b in nodes and a != b and [a, b] not in links:
                     links.append([a, b])
         if len(nodes) < 2 or len(nodes) > MOST_ITEMS['arch'] or not links:
@@ -116,19 +177,26 @@ def bar_svg(c: dict) -> tuple[list[str], int]:
     items, unit = c['items'], c.get('unit') or ''
     size = 26
     left = min(360, max(text_width(i['label'], size) for i in items) + 40)
-    top, row = 30, 64
+    top = 30
     most = max(i['value'] for i in items)
     room = WIDTH - left - 40 - text_width(shown(most) + ' ' + unit, size - 2)
-    out = []
-    for k, it in enumerate(items):
-        y = top + k * row
+    two = top + 10 + sum(max(64, len(wrap(i['label'], size, left - 40, 2)) * BIG_LINE + 20) for i in items)
+    most_lines = 2 if two <= ROOM else 1               # many long names: one line each so the chart fits
+    out, y = [], top
+    for it in items:
+        lines = wrap(it['label'], size, left - 40, most_lines)       # a long name on two lines, not off the left
+        row = max(64, len(lines) * BIG_LINE + 20)
         w = max(3, room * it['value'] / most) if most else 3
-        out.append(f'<text x="{left - 20}" y="{y + 32}" font-size="{size}" text-anchor="end" fill="{INK}">'
-                   f'{esc(it["label"])}</text>')
-        out.append(f'<rect x="{left}" y="{y + 8}" width="{w:.1f}" height="36" rx="5" fill="{COLORS[0]}"/>')
-        out.append(f'<text x="{left + w + 12:.1f}" y="{y + 34}" font-size="{size - 2}" fill="{INK}">'
+        first = y + row / 2 + 9 - (len(lines) - 1) * BIG_LINE / 2
+        for k, line in enumerate(lines):
+            out.append(f'<text x="{left - 20}" y="{first + k * BIG_LINE:.1f}" font-size="{size}" text-anchor="end" '
+                       f'fill="{INK}">{esc(line)}</text>')
+        out.append(f'<rect x="{left}" y="{y + row / 2 - 18:.1f}" width="{w:.1f}" height="36" rx="5" '
+                   f'fill="{COLORS[0]}"/>')
+        out.append(f'<text x="{left + w + 12:.1f}" y="{y + row / 2 + 8:.1f}" font-size="{size - 2}" fill="{INK}">'
                    f'{esc(shown(it["value"]) + (" " + unit if unit else ""))}</text>')
-    return out, top + len(items) * row + 10
+        y += row
+    return out, int(y + 10)
 
 
 def pie_svg(c: dict) -> tuple[list[str], int]:
@@ -149,28 +217,51 @@ def pie_svg(c: dict) -> tuple[list[str], int]:
             out.append(f'<path d="M{cx} {cy} L{x1:.2f} {y1:.2f} A{r} {r} 0 {big} 1 {x2:.2f} {y2:.2f} Z" '
                        f'fill="{COLORS[k % len(COLORS)]}" stroke="#fff" stroke-width="2"/>')
         angle = end
-    y0 = cy - len(items) * 25 + 10
-    for k, it in enumerate(items):
-        y = y0 + k * 50
+    legend = []
+    for it in items:
         pct = round(it['value'] / total * 100)
         words = f'{it["label"]}　{shown(it["value"])}{(" " + unit) if unit else ""}（{pct}%）'
-        out.append(f'<rect x="440" y="{y - 20}" width="22" height="22" rx="4" fill="{COLORS[k % len(COLORS)]}"/>')
-        out.append(f'<text x="476" y="{y}" font-size="26" fill="{INK}">{esc(words)}</text>')
-    return out, max(cy + r + 30, y0 + len(items) * 50)
+        legend.append(wrap(words, 26, WIDTH - 476 - 20, 2))
+    tall = sum(16 + len(lines) * BIG_LINE for lines in legend)
+    y = max(30, cy - tall / 2) + 26
+    for k, lines in enumerate(legend):
+        out.append(f'<rect x="440" y="{y - 20:.1f}" width="22" height="22" rx="4" fill="{COLORS[k % len(COLORS)]}"/>')
+        for j, line in enumerate(lines):
+            out.append(f'<text x="476" y="{y + j * BIG_LINE:.1f}" font-size="26" fill="{INK}">{esc(line)}</text>')
+        y += 16 + len(lines) * BIG_LINE
+    return out, int(max(cy + r + 30, y - 26))
 
 
-def box(x: float, y: float, w: float, h: float, words: str, note: str = '') -> list[str]:
-    out = [f'<rect x="{x:.1f}" y="{y:.1f}" width="{w:.1f}" height="{h}" rx="12" fill="{BOX}" stroke="{LINE}" '
+PAD = 14                                # room inside a box on each side of its words
+BIG, SMALL, BIG_LINE, SMALL_LINE = 26, 20, 34, 26
+ROOM = WIDTH - 60                       # the tallest drawing that is not cut at the bottom
+
+
+def box_lines(w: float, words: str, note: str = '', most: int = 3) -> tuple[list[str], list[str]]:
+    room = w - 2 * PAD
+    return wrap(words, BIG, room, most), (wrap(note, SMALL, room, most) if note else [])
+
+
+def box_height(w: float, words: str, note: str = '', least: float = 0, most: int = 3) -> float:
+    big, small = box_lines(w, words, note, most)
+    used = len(big) * BIG_LINE + (8 + len(small) * SMALL_LINE if small else 0)
+    return max(least, used + 2 * PAD + 8)
+
+
+def box(x: float, y: float, w: float, h: float, words: str, note: str = '', most: int = 3) -> list[str]:
+    out = [f'<rect x="{x:.1f}" y="{y:.1f}" width="{w:.1f}" height="{h:.1f}" rx="12" fill="{BOX}" stroke="{LINE}" '
            f'stroke-width="2"/>']
     mid = x + w / 2
-    if note:
-        out.append(f'<text x="{mid:.1f}" y="{y + h / 2 - 4:.1f}" font-size="26" text-anchor="middle" fill="{INK}">'
-                   f'{esc(words)}</text>')
-        out.append(f'<text x="{mid:.1f}" y="{y + h / 2 + 26:.1f}" font-size="20" text-anchor="middle" fill="{SOFT}">'
-                   f'{esc(note)}</text>')
-    else:
-        out.append(f'<text x="{mid:.1f}" y="{y + h / 2 + 9:.1f}" font-size="26" text-anchor="middle" fill="{INK}">'
-                   f'{esc(words)}</text>')
+    big, small = box_lines(w, words, note, most)
+    used = len(big) * BIG_LINE + (8 + len(small) * SMALL_LINE if small else 0)
+    top = y + (h - used) / 2
+    for k, line in enumerate(big):
+        out.append(f'<text x="{mid:.1f}" y="{top + k * BIG_LINE + 26:.1f}" font-size="{BIG}" text-anchor="middle" '
+                   f'fill="{INK}">{esc(line)}</text>')
+    top += len(big) * BIG_LINE + 8
+    for k, line in enumerate(small):
+        out.append(f'<text x="{mid:.1f}" y="{top + k * SMALL_LINE + 20:.1f}" font-size="{SMALL}" '
+                   f'text-anchor="middle" fill="{SOFT}">{esc(line)}</text>')
     return out
 
 
@@ -180,25 +271,30 @@ ARROW = (f'<defs><marker id="head" viewBox="0 0 10 10" refX="9" refY="5" markerW
 
 def flow_svg(c: dict) -> tuple[list[str], int]:
     steps = c['steps']
-    per_row = 4 if len(steps) > 5 else len(steps)
-    gap = 44
+    n = len(steps)
+    per_row = n if n <= 4 else (3 if n <= 6 else 4)        # five or six steps as two rows of three, wide enough
+    gap, vgap = 44, 60
     w = (WIDTH - 40 - gap * (per_row - 1)) / per_row
-    h = 96
+    rows = [steps[k:k + per_row] for k in range(0, n, per_row)]
+    most = 4 if per_row == 4 else 3                    # narrow boxes get a fourth line so 24 characters fit
+    heights = [max(box_height(w, s['label'], s.get('note', ''), 96, most) for s in row) for row in rows]
     out = [ARROW]
-    for k, s in enumerate(steps):
-        r, col = divmod(k, per_row)
-        x, y = 20 + col * (w + gap), 20 + r * (h + 60)
-        out += box(x, y, w, h, s['label'], s.get('note', ''))
-        if k + 1 < len(steps):
-            if col + 1 < per_row:
-                out.append(f'<line x1="{x + w + 4:.1f}" y1="{y + h / 2}" x2="{x + w + gap - 4:.1f}" y2="{y + h / 2}" '
-                           f'stroke="{SOFT}" stroke-width="3" marker-end="url(#head)"/>')
-            else:                                     # the next row starts at the left
-                out.append(f'<path d="M{x + w / 2:.1f} {y + h + 4} L{x + w / 2:.1f} {y + h + 30} L{20 + w / 2:.1f} '
-                           f'{y + h + 30} L{20 + w / 2:.1f} {y + h + 56}" fill="none" stroke="{SOFT}" '
-                           f'stroke-width="3" marker-end="url(#head)"/>')
-    rows = math.ceil(len(steps) / per_row)
-    return out, 20 + rows * h + (rows - 1) * 60 + 20
+    y = 20
+    for r, row in enumerate(rows):
+        h = heights[r]
+        for col, s in enumerate(row):
+            x = 20 + col * (w + gap)
+            out += box(x, y, w, h, s['label'], s.get('note', ''), most)
+            if r * per_row + col + 1 < n:
+                if col + 1 < per_row:
+                    out.append(f'<line x1="{x + w + 4:.1f}" y1="{y + h / 2:.1f}" x2="{x + w + gap - 4:.1f}" '
+                               f'y2="{y + h / 2:.1f}" stroke="{SOFT}" stroke-width="3" marker-end="url(#head)"/>')
+                else:                                 # the next row starts at the left
+                    out.append(f'<path d="M{x + w / 2:.1f} {y + h + 4:.1f} L{x + w / 2:.1f} {y + h + 30:.1f} '
+                               f'L{20 + w / 2:.1f} {y + h + 30:.1f} L{20 + w / 2:.1f} {y + h + vgap - 4:.1f}" '
+                               f'fill="none" stroke="{SOFT}" stroke-width="3" marker-end="url(#head)"/>')
+        y += h + vgap
+    return out, int(y - vgap + 20)
 
 
 def layers(nodes: list[str], links: list[list[str]]) -> dict[str, int]:
@@ -221,8 +317,12 @@ def arch_svg(c: dict) -> tuple[list[str], int]:
     col = layers(nodes, links)
     cols = max(col.values()) + 1
     per = [[n for n in nodes if col[n] == k] for k in range(cols)]
-    w, h, vgap = 210, 80, 40
+    w, vgap = 210, 40
     tallest = max(len(p) for p in per)
+    for most in (3, 2, 1):                             # a tall column gets fewer lines so it is not cut
+        h = max(box_height(w, n, least=80, most=most) for n in nodes)
+        if tallest * h + (tallest - 1) * vgap + 40 <= ROOM:
+            break
     height = tallest * h + (tallest - 1) * vgap + 40
     hgap = (WIDTH - 40 - cols * w) / max(1, cols - 1) if cols > 1 else 0
     where = {}
@@ -247,7 +347,7 @@ def arch_svg(c: dict) -> tuple[list[str], int]:
                        f'fill="none" stroke="{SOFT}" stroke-width="3" stroke-dasharray="8 6" '
                        f'marker-end="url(#head)"/>')
     for n in nodes:
-        out += box(*where[n], w, h, n)
+        out += box(*where[n], w, h, n, most=most)
     return out, height
 
 

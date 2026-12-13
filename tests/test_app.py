@@ -5058,6 +5058,38 @@ class Charts(unittest.TestCase):
         flow = self.charts.checked({'type': 'flow', 'steps': ['申請', {'label': '審核', 'note': '1 天'}]})
         self.assertEqual(flow['steps'], [{'label': '申請', 'note': ''}, {'label': '審核', 'note': '1 天'}])
 
+    def test_long_words_wrap_inside_their_box_instead_of_being_cut(self):
+        long = {'type': 'flow', 'steps': [{'label': '請 AI 評估關鍵字與延伸關鍵字'}, {'label': '提交 Google Search Console'},
+                                          {'label': '主機', 'note': '四站都有快取，由縣府資管科清 CDN 快取'}, '結案']}
+        flow = self.charts.checked(long)
+        self.assertEqual(flow['steps'][0]['label'], '請 AI 評估關鍵字與延伸關鍵字')       # nothing cut off
+        self.assertEqual(flow['steps'][1]['label'], '提交 Google Search Console')
+        self.assertEqual(flow['steps'][2]['note'], '四站都有快取，由縣府資管科清 CDN 快取')
+        room = 180
+        for words, size in (('請 AI 評估關鍵字與延伸關鍵字', 26), ('提交 Google Search Console', 26),
+                            ('四站都有快取，由縣府資管科清 CDN 快取', 20)):
+            lines = self.charts.wrap(words, size, room)
+            self.assertGreater(len(lines), 1)
+            self.assertTrue(all(self.charts.text_width(l, size) <= room for l in lines), lines)
+            self.assertEqual(''.join(lines).replace(' ', ''), words.replace(' ', ''))
+        self.assertIn('Search', self.charts.wrap('提交 Google Search Console', 26, room)[1])   # an English word stays whole
+        self.assertNotIn(self.charts.wrap('中文站與三個外文站', 26, 180)[-1], ('站',))        # no one character alone
+        self.assertTrue(self.charts.wrap('甲' * 40, 26, 100, 2)[-1].endswith('…'))
+        short = self.charts.box_height(200, '申請')
+        self.assertGreater(self.charts.box_height(200, '請 AI 評估關鍵字與延伸關鍵字', '1 個工作天'), short)
+        for words in ('搜尋 Elasticsearch', '到 travel.nantou.gov.tw 提交'):   # a long word after other words
+            lines = self.charts.wrap(words, 26, 182)
+            self.assertTrue(all(self.charts.text_width(l, 26) <= 182 for l in lines), lines)
+        self.assertEqual(self.charts.wrap('由 Google Search 好', 26, 262.67)[-1], '好')  # never splits an English word
+        self.assertEqual(self.charts.wrap('abc ）', 26, 200), ['abc）'])
+        many = {'type': 'flow', 'steps': [{'label': '請 AI 評估關鍵字與延伸關鍵字並提交網站'} for _ in range(8)]}
+        self.assertNotIn('…', str(self.charts.flow_svg(self.charts.checked(many))[0]))   # four in a row still fit
+        nodes = [f'第{k}台主機名稱很長很長很長' for k in range(7)]
+        tall = self.charts.checked({'type': 'arch', 'nodes': nodes, 'links': [[nodes[0], n] for n in nodes[1:]]})
+        self.assertLessEqual(self.charts.arch_svg(tall)[1], self.charts.ROOM)
+        names = {'type': 'bar', 'items': [{'label': f'第{k}個很長很長很長很長的項目名稱', 'value': k + 1} for k in range(12)]}
+        self.assertLessEqual(self.charts.bar_svg(self.charts.checked(names))[1], self.charts.ROOM)
+
     def test_the_picture_goes_under_the_list_its_line_is_in(self):
         self.ask_for(self.BAR, {**self.BAR, 'after': '這一行不在紀錄裡'})
         self.assertEqual(self.charts.place(self.job, self.work, self.md_path), 1)

@@ -1691,6 +1691,7 @@ final class ManagerWindow: NSObject, NSWindowDelegate, WKNavigationDelegate, WKU
     weak var owner: AppDelegate?
     let window: NSWindow
     var web: WKWebView!
+    private var settingsOpen = false              // the Settings menu is open: a second click opens no second one
     var docView: DocView?
     var docURL = ""                  // the Doc asked for: its address as the page sent it
     var docWanted = false            // the page has a place for it right now
@@ -2099,6 +2100,20 @@ final class ManagerWindow: NSObject, NSWindowDelegate, WKNavigationDelegate, WKU
                 var info = data as? [String: Any] ?? [:]
                 info["recording"] = self?.owner?.recording ?? false
                 done(ok, info)
+            }
+        case "settings":
+            // 設定 under 用量統計: the panel's Settings menu, its bottom just above the row the page measured
+            guard let menu = owner?.settingsMenu() else { return done(true, [:]) }
+            let x = (args["x"] as? NSNumber)?.doubleValue ?? 0
+            let top = (args["top"] as? NSNumber)?.doubleValue ?? 0
+            done(true, [:])
+            DispatchQueue.main.async { [weak self] in        // the menu waits for a choice; the page is not kept waiting
+                guard let self, !self.settingsOpen, let web = self.web else { return }   // a second click waits for the first menu
+                self.settingsOpen = true
+                defer { self.settingsOpen = false }
+                let height = menu.size.height
+                let y = web.isFlipped ? top - height - 4 : web.bounds.height - top + height + 4
+                menu.popUp(positioning: nil, at: NSPoint(x: x, y: y), in: web)
             }
         case "update":
             guard owner?.recording != true else { return done(false, ["message": tr("err.updateWhileRecording")]) }

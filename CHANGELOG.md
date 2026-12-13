@@ -1,5 +1,9 @@
 # Changelog
 
+## v0.4.41 (2026-12-13)
+
+- The meeting window has its own 設定 (Settings), under 用量統計 in the list's corner. It opens the same menu as the gear in the menu bar panel, just above the row: the setup checklist, open at login, the app and meeting languages, the microphone, the recordings folder and Check for Updates. Until now these were only in the menu bar panel. A second click while the menu is open does not open another one. The design is `prototypes/settings-entry.html`.
+
 ## v0.4.40 (2026-12-11)
 
 - A meeting booked with 參與部門：無 in the calendar note no longer lists a crowd of people who were never there. Vinutes read 無 as a department named 無, learned who attended one such meeting, and brought those people into every later meeting whose note also said 無: a three-person meeting showed 21 people under 沒有發言. 無, 暫無, 沒有, 未定, 待定, 不適用, N/A, TBD and a lone dash now mean no host, department or attendee, in new notes and in ones already saved.

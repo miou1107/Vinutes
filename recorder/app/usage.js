@@ -17,6 +17,17 @@ function usageEntry() {
 }
 $('#side').addEventListener('click', (e) => { if (e.target.closest('#usageBtn')) openUsage(); });
 
+// 設定, the row under 用量統計: the menu bar panel's Settings menu, which the app opens just above the row
+function settingsEntry() {
+  return `<button class="usebtn" id="setBtn">${ICON.gear}<span>${esc(t('settings'))}</span></button>`;
+}
+$('#side').addEventListener('click', (e) => {
+  const b = e.target.closest('#setBtn');
+  if (!b) return;
+  const r = b.getBoundingClientRect();
+  call('settings', { x: r.left, top: r.top }).catch(() => {});
+});
+
 async function openUsage() {
   if (S.sel && S.d) {                             // what was typed in the meeting is saved first
     await flush();

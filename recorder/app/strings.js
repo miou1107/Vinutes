@@ -82,6 +82,7 @@ const STRINGS = {
 
     // 用量統計 (usage.js): what the meetings used, by day or by project
     usage: 'Usage',
+    settings: 'Settings',
     usage_by_day: 'By day',
     usage_by_project: 'By project',
     usage_month: (y, m) => `${['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'][m - 1]} ${y}`,
@@ -514,6 +515,7 @@ const STRINGS = {
 
     // 用量統計（usage.js）：會議用了多少，按天或按專案（2026-10-19 Vin 核准的原型）
     usage: '用量統計',
+    settings: '設定',
     usage_by_day: '按天',
     usage_by_project: '按專案',
     usage_month: (y, m) => `${y} 年 ${m} 月`,

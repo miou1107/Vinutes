@@ -2,7 +2,7 @@
 
 ## v0.4.41 (2026-12-13)
 
-- The meeting window has its own 設定 (Settings), under 用量統計 in the list's corner. It opens the same menu as the gear in the menu bar panel, just above the row: the setup checklist, open at login, the app and meeting languages, the microphone, the recordings folder and Check for Updates. Until now these were only in the menu bar panel. The design is `prototypes/settings-entry.html`.
+- The meeting window has its own 設定 (Settings), under 用量統計 in the list's corner. It opens the same menu as the gear in the menu bar panel, just above the row: the setup checklist, open at login, the app and meeting languages, the microphone, the recordings folder and Check for Updates. Until now these were only in the menu bar panel. A second click while the menu is open does not open another one. The design is `prototypes/settings-entry.html`.
 
 ## v0.4.40 (2026-12-11)
 

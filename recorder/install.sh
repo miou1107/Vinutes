@@ -8,7 +8,8 @@
 #   2. makes a Python environment in $MINUTES_HOME/venv with the transcriber (mlx-whisper, OpenCC) and the
 #      packages the scripts use (python-docx, markdown-it-py, google-auth-oauthlib)
 #   3. downloads the speech model once (whisper-large-v3-turbo, about 1.6 GB, into ~/.cache/huggingface) and the
-#      voice model that tells the speakers apart (3D-Speaker CAM++, about 28 MB, into $MINUTES_HOME/models)
+#      two models that tell the speakers apart (3D-Speaker CAM++, about 28 MB: whose voice it is; NVIDIA Nemotron 3
+#      Diarization, 68 MB to download and 104 MB on disk: who is talking when; into $MINUTES_HOME/models)
 #   4. builds ~/Applications/Vinutes.app from MeetingRecorder.swift and the meeting window's page (recorder/app),
 #      signs it for this Mac only, and starts it.
 #      Skipped when the sources did not change: every new build is a new app to macOS, which asks for the
@@ -88,23 +89,30 @@ VPY="$MINUTES_HOME/venv/bin/python"
 "$VPY" -m pip install --quiet --upgrade pip
 "$VPY" -m pip install --quiet mlx-whisper opencc-python-reimplemented python-docx markdown-it-py google-auth-oauthlib \
   sherpa-onnx soundfile numpy mlx-qwen3-asr
+# runs the model that hears who is talking when; without it the speakers are told apart line by line
+"$VPY" -m pip install --quiet onnxruntime || echo "(onnxruntime not installed; run this again later)"
 echo "ok"
 
 step "Speech model (about 1.6 GB, downloaded once)"
 "$VPY" -c "from huggingface_hub import snapshot_download; snapshot_download('mlx-community/whisper-large-v3-turbo')" >/dev/null
 echo "ok"
 
-step "Voice model for telling the speakers apart (about 28 MB, downloaded once)"
+step "Voice models for telling the speakers apart (about 96 MB, downloaded once)"
 mkdir -p "$MINUTES_HOME/models"
 VOICE_MODEL="$MINUTES_HOME/models/campplus.onnx"
 if [[ -s "$VOICE_MODEL" ]]; then
-  echo "ok"
+  echo "whose voice it is: ok"
 elif curl -fsSL -o "$VOICE_MODEL.part" \
      "https://github.com/k2-fsa/sherpa-onnx/releases/download/speaker-recongition-models/3dspeaker_speech_campplus_sv_zh_en_16k-common_advanced.onnx"; then
-  mv "$VOICE_MODEL.part" "$VOICE_MODEL"; echo "ok"
+  mv "$VOICE_MODEL.part" "$VOICE_MODEL"; echo "whose voice it is: ok"
 else
   rm -f "$VOICE_MODEL.part"
   echo "(not downloaded: transcripts still work, without who said each line; run this again later)"
+fi
+if "$VPY" "$ROOT/scripts/turns.py" fetch; then
+  echo "who is talking when: ok"
+else
+  echo "(not downloaded: the speakers are told apart line by line, as before; run this again later)"
 fi
 
 step "AI that writes the minutes (Claude Code, Codex or Antigravity)"

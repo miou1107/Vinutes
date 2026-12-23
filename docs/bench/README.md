@@ -199,6 +199,57 @@ Two other rules were tried and left out. Putting the prints kept under two spell
 colleagues in the meeting it was meant for. Matching only against the people the calendar lists (30 meetings) gave 16
 mixed voices instead of 12 and named a manager's voice as someone else, since who comes is not always who was invited.
 
+## Who is talking when (v0.4.43)
+
+Joining voices leaves the cause where it was: a transcript line often holds two people, and it can go to one of them
+only. `scripts/turns.py` hears who is talking every 10 ms, the lines are cut where the voice changes, and a voice is
+named by all it said. Neither the names the user kept nor the voice prints can judge that fairly, so `pitch.py` asks
+something neither knows: whether the voice at each clear half second is a low or a high one, as its speaker's mostly is.
+It says nothing about two men, or two women.
+
+| Meeting | Lines, cut into | As kept on the day | Joined only | Cut and named by voice | Speakers on the day, now |
+|---|---|---|---|---|---|
+| 2026-11-25 10:34 | 578, 621 | 96.0% | 97.0% | 97.1% | 8, 7 |
+| 2026-12-03 09:46 | 285, 297 | 93.5% | 93.5% | 95.5% | 3, 2 |
+| 2026-12-07 10:09 | 85, 91 | 95.6% | 95.6% | 96.7% | 2, 2 |
+| 2026-12-09 10:31 | 342, 379 | 95.6% | 95.6% | 97.5% | 7, 4 |
+| 2026-12-11 10:33 | 287, 307 | 94.4% | 94.4% | 97.2% | 4, 5 |
+| 2026-12-15 13:29 | 528, 574 | 88.9% | 88.9% | 94.2% | 2, 2 |
+| 2026-12-15 15:02 | 669, 708 | 93.2% | 93.2% | 95.5% | 6, 2 |
+| 2026-12-23 15:02 | 650, 712 | 91.4% | 91.4% | 95.5% | 8, 3 |
+| Mean | | 93.6% | 93.7% | 96.2% | |
+
+These lines came from old transcripts, so the words' times were worked out evenly from the line's. Transcribed again with
+the times Qwen3-ASR's aligner gives each word, the last meeting (three people) has 736 lines and 96.1%, and three
+speakers. The model by itself, every 10 ms, is at 98.3% on the eight; part of the difference is short words (under a second)
+kept inside the sentence they interrupt. The speakers on the day include 13 voices the user had removed by hand. Two
+extra ones are left: on 2026-12-11 the voice they had removed (148 s, like nobody kept) most likely comes out as two (84
+and 54 s).
+
+The model's two sizes gave the same mean (98.3%), so the smaller one is used. `turns.py` gives the same answer as the
+sherpa-onnx program on every 10 ms of three recordings (10, 27 and 70 minutes). The 70 minutes took 85 s on three threads,
+beside the recogniser, and 0.9 GB of memory. The 7 min of the full run (no pieces made during the recording) were the
+recogniser's.
+
+A voice is named at 0.6 or more alike with a kept person and 0.1 more than with anyone else. When the calendar event lists
+who was invited and names no department, the most alike person has to be on the list, and only the others on it count as
+the anyone else. The voices of the eight meetings (their lines as kept, not cut), against the names the user had given:
+
+| | Same name | No name | Another name | Named, the user had not |
+|---|---|---|---|---|
+| Everyone kept | 13 | 11 | 1 | 2 |
+| With the event's list | 14 | 11 | 0 | 2 |
+
+The other name was that of someone whose kept lines, all from one meeting, sound like a colleague's; at a meeting without
+a list that can still happen. Most of the voices without a name had one on the day: the kept prints of two people held
+each other's lines, so neither is clearly the closer. Naming such a voice once, with the prints of its clear lines only,
+was enough for the next meeting in four of six cases, and gave no wrong name in those six. The
+six events so far that name a department all left out people who talked, which is why their lists are not used.
+
+```bash
+~/.config/vin-meeting-minutes-zh/venv/bin/python docs/bench/pitch.py ~/.config/vin-meeting-minutes-zh/recordings/20261223-150253
+```
+
 ## Voice prints during the recording (v0.4.20, issue #1)
 
 After v0.4.16 the slowest step after Stop was telling the voices apart: a CAM++ print for every transcript line,

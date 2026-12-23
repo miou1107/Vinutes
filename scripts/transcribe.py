@@ -33,6 +33,7 @@ MINUTES_SPEECH_MODEL (whisper, qwen3-asr) and MINUTES_MEETING_LANG (zh, en, auto
 """
 from __future__ import annotations
 
+import atexit
 import json
 import os
 import platform
@@ -180,14 +181,16 @@ def qwen_ready() -> bool:
     return qwen_package() and hub_has(QWEN) and hub_has(QWEN_ALIGNER)
 
 
-def qwen_lines(text: str, pieces: list, offset: float) -> list[list]:
-    """Qwen's transcript as sentence segments [start, end, text] in recording time. `text` is the punctuated
+def qwen_lines(text: str, pieces: list, offset: float, words_too: bool = False) -> list[list]:
+    """Qwen's transcript as sentence segments [start, end, text] in recording time; words_too adds each word's
+    [place in the text, start, end], for cutting the sentence where the voice changes (turns.py). `text` is the punctuated
     transcript, `pieces` the aligner's words (dicts or objects with text, start, end, in piece time, without
     punctuation). Each sentence takes the times of the words that spell it."""
     get = lambda p, k: p.get(k) if isinstance(p, dict) else getattr(p, k, None)  # noqa: E731
     words = [(str(get(p, 'text') or '').replace(' ', ''), float(get(p, 'start') or 0), float(get(p, 'end') or 0))
              for p in pieces]
     words = [w for w in words if w[0]]
+    said = lambda c: c == "'" or unicodedata.category(c)[0] in 'LN'  # noqa: E731
     out = []
     at = 0                                           # next word to consume
     sentence = ''
@@ -195,17 +198,26 @@ def qwen_lines(text: str, pieces: list, offset: float) -> list[list]:
         sentence += ch
         if ch in SENTENCE_END or i == len(text) - 1:
             # the aligner keeps only letters, digits and apostrophes of a word: count the sentence the same way
-            body = ''.join(c for c in sentence if c == "'" or unicodedata.category(c)[0] in 'LN')
+            body = ''.join(c for c in sentence if said(c))
             need = len(body)
             first = at
             taken = 0
             while at < len(words) and taken < need:
-                taken += sum(1 for c in words[at][0] if c == "'" or unicodedata.category(c)[0] in 'LN')
+                taken += sum(1 for c in words[at][0] if said(c))
                 at += 1
             if body:
                 start = words[first][1] if first < len(words) else (words[-1][2] if words else 0.0)
                 end = words[at - 1][2] if at > first else start
-                out.append([round(start + offset, 2), round(end + offset, 2), sentence.strip()])
+                line = [round(start + offset, 2), round(end + offset, 2), sentence.strip()]
+                if words_too:
+                    places = [k for k, c in enumerate(line[2]) if said(c)]
+                    marks, seen = [], 0
+                    for word, a, b in words[first:at]:
+                        if seen < len(places):
+                            marks.append([places[seen], round(a + offset, 2), round(b + offset, 2)])
+                        seen += sum(1 for c in word if said(c))
+                    line.append(marks)
+                out.append(line)
             sentence = ''
     return out
 
@@ -241,7 +253,7 @@ def qwen_range(audio, offset: float, context: str, transcribe=None) -> list[list
                         forced_aligner=QWEN_ALIGNER)
     text = result.text if hasattr(result, 'text') else result.get('text', '')
     segs = result.segments if hasattr(result, 'segments') else result.get('segments', [])
-    lines = qwen_lines(text or '', segs or [], offset)
+    lines = qwen_lines(text or '', segs or [], offset, words_too=True)
     kept = [line for line in lines if not echoes(line[2], context)]
     if len(kept) < len(lines):
         import vlog
@@ -317,13 +329,18 @@ def tidy(text: str, convert) -> str:
     return text
 
 
+def invented(text: str) -> bool:
+    """Words the recogniser made up: a known phrase it writes over silence, or one it got stuck repeating."""
+    return any(h in text for h in HALLUCINATIONS) or bool(STUCK.search(text))
+
+
 def assemble(segments: list, lang: str, convert) -> tuple[list[str], list[list]]:
     """The transcript's lines ('[mm:ss] text') and each line's [start, end]: empty, repeated, invented and
     stuck segments dropped, Chinese converted to Taiwan wording."""
     lines, spans, last = [], [], ''
-    for start, end, raw in segments:
+    for start, end, raw in (seg[:3] for seg in segments):
         text = tidy(raw, convert) if lang == 'zh' else (raw or '').strip()
-        if not text or text == last or any(h in text for h in HALLUCINATIONS) or STUCK.search(text):
+        if not text or text == last or invented(text):
             continue
         lines.append(f'{stamp(start)} {text}')
         spans.append([round(float(start), 2), round(float(end), 2)])
@@ -396,6 +413,54 @@ def wait_for_helper(folder: Path, limit: float = HELPER_WAIT, poll: float = 2.0,
     return time.time() - began
 
 
+# --- who is talking when (turns.py) ------------------------------------------------------------
+
+def hear_voices(src: Path, out: Path):
+    """turns.py on the whole recording, beside the recogniser (it uses the processor, the recogniser the graphics
+    chip), or None without its model. Whatever goes wrong here or below, the transcript is written without it."""
+    import turns
+    turns.beside(out).unlink(missing_ok=True)
+    if not turns.here():
+        return None
+    job = subprocess.Popen([sys.executable, str(SKILL_DIR / 'scripts' / 'turns.py'), str(src), str(turns.beside(out))],
+                            stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+    atexit.register(lambda: job.poll() is None and job.kill())    # the recogniser failed: this has no use either
+    return job
+
+
+def heard_voices(job, out: Path, seconds: float, wait: float | None = None):
+    """What hear_voices() heard. It had the recogniser's time already and needs about a fortieth of the recording's
+    length, so a wait of a quarter of it means it is stuck. None without a job; an error when it failed."""
+    import turns
+    if job is None:
+        return None
+    try:
+        said, _ = job.communicate(timeout=min(1800.0, max(300.0, seconds / 4)) if wait is None else wait)
+    except subprocess.TimeoutExpired:
+        job.kill()
+        job.communicate()
+        said = 'timed out'
+    if job.returncode:
+        raise RuntimeError(said.strip()[-300:])
+    return turns.load(turns.beside(out))
+
+
+def by_voice(segments: list, job, out: Path, seconds: float) -> tuple[list, int]:
+    """The segments cut where the voice changes, and how many cuts; as they were when the voices were not heard."""
+    try:
+        active = heard_voices(job, out, seconds)
+        if active is None:
+            return segments, 0
+        import turns
+        whole = [seg for seg in segments if not invented(seg[2] or '')]    # half of a stuck line no longer looks stuck
+        pieces = turns.cut(whole, active)
+        return pieces, len(pieces) - len(whole)
+    except Exception as err:                          # noqa: BLE001  the words matter more than whose they are
+        import vlog
+        vlog.log(f'the lines are not cut by voice: {err.__class__.__name__}: {err}')
+        return segments, 0
+
+
 def parse_args(argv: list[str]) -> tuple[Path, Path, Path | None]:
     pieces = None
     plain = []
@@ -433,6 +498,12 @@ def main():
     waited = 0.0
     if pieces_dir and pieces_dir.is_dir():
         waited = wait_for_helper(pieces_dir)
+    try:
+        voices = hear_voices(src, out)
+    except Exception as err:                          # noqa: BLE001
+        import vlog
+        vlog.log(f'turns.py did not start: {err.__class__.__name__}: {err}')
+        voices = None
     audio = load_audio(src)
     total = len(audio) / RATE
     if pieces_dir and pieces_dir.is_dir():
@@ -450,6 +521,7 @@ def main():
     name, run = recogniser(lang, mlx_whisper.transcribe, str(pieces[0].get('recogniser', '')) if pieces else '')
     if not pieces or len(rest) >= RATE // 2:              # half a second: less than that is no speech
         segments += run(rest, from_s)
+    segments, cuts = by_voice(segments, voices, out, total)    # one line holds one person
     lines, spans = assemble(segments, lang, OpenCC('s2twp').convert)
     out.write_text('\n'.join(lines) + '\n', encoding='utf-8')
     # each line's start and end in seconds, for telling the voices apart (speakers.py); which recogniser wrote it
@@ -458,7 +530,7 @@ def main():
     reused = f', {len(pieces)} pieces reused ({stamp(from_s)[1:-1]})' if pieces else ''
     waiting = f', waited {waited:.0f}s' if waited >= 1 else ''
     print(f'TRANSCRIPT {out} ({len(lines)} lines, language {lang}, {name}, audio {stamp(total)[1:-1]}, '
-          f'took {time.time() - began:.0f}s{reused}{waiting})')
+          f'took {time.time() - began:.0f}s{reused}{waiting}{f", {cuts} cuts by voice" if cuts else ""})')
 
 
 if __name__ == '__main__':

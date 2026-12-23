@@ -31,18 +31,19 @@
 | `scripts/scores.py` | The score of each meeting's minutes: the AI's check against the transcript once the minutes are written, then the user's edits when the mail is sent; what lost points and how to do better |
 | `scripts/minutes_app.py` | Everything the meeting window asks for: the list, syncing the Doc, saving edits, AI rewrites, comments, history, skipping a blank nobody will fill, learning from the user's edits, the mail's purpose and highlights from the minutes as edited, archiving and deleting meetings, projects and tags, taking everyone who did not speak off the attendees |
 | `scripts/ai_runner.py` | Runs Claude Code, Codex or Antigravity, each sandboxed to one meeting's folder; installs each with its maker's own script |
-| `scripts/transcribe.py` | Turns a recording into a transcript on the Mac (Whisper, or Qwen3-ASR for Chinese meetings when the user chose it and downloaded it); audio is not uploaded. Reuses the pieces transcribed during the recording and does only the rest |
+| `scripts/transcribe.py` | Turns a recording into a transcript on the Mac (Whisper, or Qwen3-ASR for Chinese meetings when the user chose it and downloaded it); audio is not uploaded. Reuses the pieces transcribed during the recording and does only the rest; runs `turns.py` beside it so that each line holds one person |
 | `scripts/live_transcribe.py` | Runs beside the recording: transcribes it in pieces of about five minutes, cut at quiet moments, while the meeting goes on, with the voice prints of each piece's lines, so little is left to do after Stop |
 | `scripts/connect_agents.py` | Adds Vinutes' MCP server to the AI tools installed on the Mac (Claude Code, Codex, Gemini CLI, Claude's app, Antigravity, Cursor); install.sh runs it |
 | `scripts/mcp_server.py` | Vinutes as an MCP server: Claude Code searches and reads past meetings, and names speakers, adds notes, changes words, tags and projects when asked; reads and adds to project briefs, and serves the prompt that drafts one from past conversations |
-| `scripts/speakers.py` | Tells speakers apart by voice, joins the parts of one person into one speaker, and remembers the names the user gives them |
+| `scripts/turns.py` | Hears who is talking when in the whole recording (NVIDIA Nemotron 3 Diarization, on the Mac's processor) and cuts the transcript's lines where the voice changes; also downloads that model |
+| `scripts/speakers.py` | Says who each voice is: compares its voice prints with the people named before, joins the parts of one person into one speaker, and remembers the names the user gives them. Without `turns.py`'s model it tells the voices apart line by line |
 | `scripts/doc_sync.py` | Keeps the Markdown minutes and the Google Doc in step, paragraph by paragraph, so comments stay put |
 | `scripts/minutes_html.py` | Turns what was edited in the window's preview back into Markdown |
 | `scripts/charts.py` | Charts in the minutes: checks the AI's 圖表.json, draws bar, pie, flow and architecture charts as pictures under their paragraphs (long words wrap inside their boxes), and draws one again when the words above it change |
 | `scripts/attachments.py` | Files, links and pictures from Add attachments: uploads them to Google Drive and lists them, each with its note, in the minutes' last section; reads that section back for the row under the title |
 | `scripts/project_folders.py` | Each project's folder (Project settings), copied for the AI that writes the minutes: PDF and text as they are, Word, Excel and PowerPoint as text, with a list of the files; documents before data files when the limits leave some out |
 | `scripts/references.py` | Files and links handed to the AI with a sentence: copied or read as text into its folder (Word, Excel, PowerPoint, web pages, Google files) |
-| `scripts/setup_check.py` | The setup checklist: the speech model (Whisper, or Qwen3-ASR chosen and downloaded from its model page), the voice model, the AI (installed, signed in, one test answer), Google connection |
+| `scripts/setup_check.py` | The setup checklist: the speech model (Whisper, or Qwen3-ASR chosen and downloaded from its model page), the two voice models, the AI (installed, signed in, one test answer), Google connection |
 | `scripts/i18n.py` | Which language the app speaks (the user's pick, else the Mac's) and which language the minutes are written in |
 | `scripts/strings.py` | Every message the Python scripts show, in English and Traditional Chinese |
 | `scripts/google_setup.py` | Google sign-in and the user's `settings.json` |
@@ -56,7 +57,7 @@
 | `scripts/check_update.py` | Looks up the newest version on GitHub |
 | `tests/` | `python3 -m unittest discover -s tests` |
 | `docs/screenshots/` | The README's pictures (English UI, made-up meetings) and `demo_home.py`, which makes the example meetings they were taken with |
-| `docs/bench/` | How a change to transcription is measured on real recordings (pieces against the whole file, a bigger model as the judge, audio cleaning, other recognisers, glossary terms found), how a change to the voice grouping is replayed against the speakers the user kept (`voices.py`), whether the voice prints made during a recording are the ones made after Stop (`live_voices.py`), whether the project folders make the minutes better (`folders.py`), and the figures measured so far; `README.md` there explains |
+| `docs/bench/` | How a change to transcription is measured on real recordings (pieces against the whole file, a bigger model as the judge, audio cleaning, other recognisers, glossary terms found), how a change to the voice grouping is replayed against the speakers the user kept (`voices.py`), whether the speakers are right by the pitch of who is talking (`pitch.py`), whether the voice prints made during a recording are the ones made after Stop (`live_voices.py`), whether the project folders make the minutes better (`folders.py`), and the figures measured so far; `README.md` there explains |
 | `.github/workflows/ci.yml` | The check GitHub runs on a clean Mac for every push and pull request: the Python tests, the meeting window's scripts, the installer, the plists and both Swift builds. main only takes changes that pass it |
 | `prototypes/` | Design prototypes approved before building a screen |
 

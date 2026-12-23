@@ -436,14 +436,23 @@ class TranscribeAndMail(Ledger):
         (job / '錄音.m4a').write_bytes(b'audio')
         os.environ['VINUTES_MEETING'] = job.name
 
+        ran = []
+
         def script(name, *args, **kw):
+            ran.append(name)
             if name == 'transcribe.py':
                 (job / '逐字稿.txt').write_text('[00:01] 大家好\n', encoding='utf-8')
                 return subprocess.CompletedProcess([], 0, f'TRANSCRIPT {job}/逐字稿.txt (878 lines, language zh, '
                                                           'audio 40:19, took 151s)\n', '')
             return subprocess.CompletedProcess([], 0, '', '')
         self.am.script = script
-        self.am.transcribe(job, {'audio': '錄音.m4a', 'started': '2026-10-19T10:53:19+08:00'})
+        import speakers
+        speakers.available, saved = (lambda: True), speakers.available
+        try:
+            self.am.transcribe(job, {'audio': '錄音.m4a', 'started': '2026-10-19T10:53:19+08:00'})
+        finally:
+            speakers.available = saved
+        self.assertEqual(ran, ['transcribe.py', 'workspace.py', 'speakers.py'])      # who was invited, before who said what
         [line] = [e for e in usage.events(usage.now().strftime('%Y-%m')) if e['kind'] == 'transcribe']
         self.assertEqual((line['meeting'], line['audio']), ('20261019-105319', 2419))
         self.assertGreaterEqual(line['s'], 0)

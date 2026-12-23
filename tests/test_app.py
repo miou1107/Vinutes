@@ -1726,8 +1726,12 @@ class SetupCheck(unittest.TestCase):
     def setUp(self):
         import google_setup
         import setup_check
-        self.gs, self.sc = google_setup, setup_check
+        import turns
+        self.gs, self.sc, self.turns = google_setup, setup_check, turns
         self.home = Path(tempfile.mkdtemp(prefix='setup-'))
+        self.saved_turns = turns.MODEL, turns.PART
+        turns.MODEL = self.home / 'models' / turns.MODEL.name
+        turns.PART = self.home / 'models' / turns.PART.name
         self.saved = {n: getattr(google_setup, n) for n in ('CONFIG', 'CLIENT', 'TOKEN', 'SETTINGS')}
         self.saved_sc = {n: getattr(setup_check, n) for n in ('VOICE', 'RUNNING', 'FAILED')}
         google_setup.CONFIG, google_setup.CLIENT = self.home, self.home / 'oauth-client.json'
@@ -1741,6 +1745,7 @@ class SetupCheck(unittest.TestCase):
             setattr(self.gs, n, v)
         for n, v in self.saved_sc.items():
             setattr(self.sc, n, v)
+        self.turns.MODEL, self.turns.PART = self.saved_turns
         os.environ.pop('HF_HUB_CACHE', None)
         shutil.rmtree(self.home, ignore_errors=True)
 
@@ -1755,12 +1760,15 @@ class SetupCheck(unittest.TestCase):
         (snap / 'weights.safetensors').write_bytes(b'w')
         self.sc.VOICE.parent.mkdir(parents=True)
         self.sc.VOICE.write_bytes(b'0' * 2_000_000)
+        self.assertEqual(self.sc.status(True)['voice']['state'], 'todo')    # an older install: who is talking when is missing
+        self.turns.MODEL.write_bytes(b'0' * 2_000_000)
         st = self.sc.status(True)
         self.assertEqual((st['speech']['state'], st['voice']['state']), ('done', 'done'))
 
     def test_a_download_in_progress_shows_how_far_it_got(self):
         self.sc.VOICE.parent.mkdir(parents=True)
         self.sc.VOICE.with_suffix('.onnx.part').write_bytes(b'0' * (self.sc.VOICE_BYTES // 2))
+        self.turns.PART.write_bytes(b'0' * (self.turns.PACKED // 2))
         job = subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(30)', 'setup_check.py'])
         try:
             self.sc.RUNNING.write_text(json.dumps({'voice': job.pid}))          # a download that is running

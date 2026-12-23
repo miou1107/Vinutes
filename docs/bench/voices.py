@@ -21,6 +21,7 @@ import numpy as np
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / 'scripts'))
 import speakers  # noqa: E402
+import turns  # noqa: E402
 from briefs import same_name  # noqa: E402
 
 RECORDINGS = speakers.CONFIG / 'recordings'
@@ -60,7 +61,9 @@ def main():
         truth = [groups[k].get('name') or ('removed' if groups[k].get('off') else 'unnamed ' + k) for k in kept['lines']]
         print(f"\n{job.name}  kept by the user: " + ', '.join(
             f"{k}: {v.get('name') or ('removed' if v.get('off') else 'unnamed')} {v['seconds']}s" for k, v in groups.items()))
-        result = speakers.label(V, ok, spans, library_without(job.name))
+        active = turns.load(turns.beside(job / '逐字稿.txt'))    # from v0.4.43: who is talking when
+        result = (speakers.label(V, ok, spans, library_without(job.name)) if active is None
+                  else speakers.label_heard(V, ok, spans, library_without(job.name), active, speakers.invited(job))[0])
         rows, seen = [], []
         total['meetings'] += 1
         for key, info in sorted(result['groups'].items(), key=lambda kv: -kv[1]['seconds']):

@@ -179,6 +179,26 @@ match 59% of Vin's lines there.
 ~/.config/vin-meeting-minutes-zh/venv/bin/python docs/bench/voices.py 7
 ```
 
+## One person, one speaker (v0.4.43)
+
+Replayed on the 54 meetings kept to 2026-12-23, with the voices of one meeting that are within 0.15 of each other
+joined (`one_voice` in `scripts/speakers.py`), except two names that sound further apart than that. "Split": a voice
+whose person already has another voice at that meeting. "Mixed": a voice with 20 s or more of two people the user
+named. The figures are the last line of `voices.py 60`, with `ONE_VOICE` at -1, 0.15, 0.17 and 0.2.
+
+| Rule | Voices | Split | Mixed | Right names | Wrong names |
+|---|---|---|---|---|---|
+| Before | 219 | 15 | 20 | 111 | 19 |
+| Joined within 0.15 | 197 | 8 | 19 | 108 | 16 |
+| Joined within 0.17 or 0.2 | 195 | 7 | 19 | 106 | 16 |
+
+The right names go down partly because a person who was two named voices is now one. The parts of one person were 0.02 to
+0.15 apart; the closest two people the user had named were 0.24 apart, and one pair that may be two people was 0.16.
+
+Two other rules were tried and left out. Putting the prints kept under two spellings of a name together first mixed two
+colleagues in the meeting it was meant for. Matching only against the people the calendar lists (30 meetings) gave 16
+mixed voices instead of 12 and named a manager's voice as someone else, since who comes is not always who was invited.
+
 ## Voice prints during the recording (v0.4.20, issue #1)
 
 After v0.4.16 the slowest step after Stop was telling the voices apart: a CAM++ print for every transcript line,

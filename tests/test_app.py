@@ -2281,6 +2281,97 @@ class Voices(unittest.TestCase):
         self.assertEqual(list(result['groups']), ['A'])
         self.assertEqual(set(result['lines']), {'A'})
 
+    def test_one_person_kept_under_two_names_is_one_speaker(self):
+        """2026-12-23: a three-person meeting listed eight speakers. One man's voice was kept under two spellings of
+        his name; the lines as close to one as to the other matched neither, so he was three speakers 0.05 apart."""
+        np, rng = self.np, self.np.random.default_rng(17)
+        amy = self.people['amy']
+        a, b = (self.unit(v - (v @ amy) * amy) for v in (rng.normal(size=192), rng.normal(size=192)))
+        self.sp.remember('Amy', np.array([self.unit(amy + 1.2 * a)]), ['old:1'])
+        self.sp.remember('王小美(Amy)', np.array([self.unit(amy + 1.2 * b)]), ['old:2'])
+        hers = [amy + 0.3 * a] * 10 + [amy + 0.3 * b] * 6 + [amy] * 14
+        others = [v for v, w in zip(self.V, self.who) if w != 'amy']
+        V = np.array(others + [self.unit(v + 0.02 * rng.normal(size=192) / 3) for v in hers], dtype=np.float32)
+        spans = [(i * 6.0, i * 6.0 + 5.0) for i in range(len(V))]
+        result = self.sp.label(V, np.ones(len(V), dtype=bool), spans, self.sp.library())
+        mine = {result['lines'][i] for i in range(len(others), len(V))}
+        self.assertEqual(len(mine), 1)
+        self.assertEqual(result['groups'][mine.pop()]['name'], 'Amy')
+        self.assertEqual(list(result['groups']), ['A', 'B', 'C'])                      # vin, amy, kai: no gap in the letters
+        self.assertEqual(sum(g['seconds'] for g in result['groups'].values()), 5 * len(V))
+
+    def test_two_named_voices_that_sound_the_same_are_one_speaker(self):
+        """The same person matched under two kept names, half their lines each."""
+        V, ok, who, voices = self.two_names()
+        joined = self.sp.one_voice(V, ok, [5.0] * len(V), who, voices)
+        self.assertEqual(len(set(joined[0])), 1)
+        self.assertEqual(joined[1][joined[0][0]], 'Amy')                               # the name with more of the talk
+
+    def two_names(self):
+        np, rng = self.np, self.np.random.default_rng(19)
+        V = np.array([self.unit(self.people['amy'] + rng.normal(size=192) * 0.02) for _ in range(20)], dtype=np.float32)
+        people = {'Amy': V[:3], '王小美(Amy)': V[12:15]}
+        return V, np.ones(20, dtype=bool), ['P:Amy'] * 12 + ['P:王小美(Amy)'] * 8, people
+
+    def test_a_name_on_a_small_part_does_not_name_the_whole_voice(self):
+        """2026-12-15: a colleague spoke for 24 minutes unnamed, and 4 minutes of her matched someone who was not
+        there. Joined, she is 講者 X to be named, not that other person for the whole meeting."""
+        np, rng = self.np, self.np.random.default_rng(23)
+        V = np.array([self.unit(self.people['amy'] + rng.normal(size=192) * 0.02) for _ in range(30)], dtype=np.float32)
+        ok = np.ones(30, dtype=bool)
+        who = ['G0'] * 26 + ['P:Kai'] * 4
+        lines, names = self.sp.one_voice(V, ok, [5.0] * 30, who, {'Kai': V[26:]})
+        self.assertEqual(len(set(lines)), 1)
+        self.assertEqual(names[lines[0]], '')
+
+    def test_the_joined_voice_takes_the_name_it_is_nearest_to(self):
+        """Three parts of one voice: more of it matched Kai, but the whole of it sounds like Amy, who had 30%."""
+        np, rng = self.np, self.np.random.default_rng(29)
+        amy = self.people['amy']
+        side = self.unit(rng.normal(size=192))
+        V = np.array([self.unit(amy + 0.02 * rng.normal(size=192)) for _ in range(30)], dtype=np.float32)
+        who = ['P:Kai'] * 11 + ['G2'] * 10 + ['P:Amy'] * 9
+        ok, dur = np.ones(30, dtype=bool), [5.0] * 30
+        kai = np.array([self.unit(amy + 0.7 * side)])
+        lines, names = self.sp.one_voice(V, ok, dur, who, {'Kai': kai, 'Amy': V[21:]})
+        self.assertEqual((len(set(lines)), names[lines[0]]), (1, 'Amy'))
+        # nearest to someone who is not one of its names: no name, for the user to pick
+        far = np.array([self.unit(amy + 0.9 * side)])
+        lines, names = self.sp.one_voice(V, ok, dur, who, {'Kai': kai, 'Amy': far, 'Leo': V[:3]})
+        self.assertEqual((len(set(lines)), names[lines[0]]), (1, ''))
+
+    def test_two_spellings_count_as_one_name(self):
+        """20% under each of two spellings is 40% of one person."""
+        np, rng = self.np, self.np.random.default_rng(31)
+        V = np.array([self.unit(self.people['amy'] + rng.normal(size=192) * 0.02) for _ in range(30)], dtype=np.float32)
+        who = ['G0'] * 18 + ['P:Amy'] * 6 + ['P:王小美(Amy)'] * 6
+        lines, names = self.sp.one_voice(V, np.ones(30, dtype=bool), [5.0] * 30, who,
+                                         {'Amy': V[18:20], '王小美(Amy)': V[24:26]})
+        self.assertEqual((len(set(lines)), names[lines[0]]), (1, 'Amy'))
+
+    def test_a_voice_between_two_people_does_not_join_them(self):
+        """Review of v0.4.43: Amy and Kai 0.24 apart, and as many lines halfway between them."""
+        np = self.np
+        amy = self.people['amy']
+        side = self.unit(self.people['kai'] - (self.people['kai'] @ amy) * amy)
+        kai = 0.76 * amy + (1 - 0.76 ** 2) ** 0.5 * side
+        V = np.array([amy] * 40 + [kai] * 40 + [self.unit(amy + kai)] * 40, dtype=np.float32)
+        who = ['P:Amy'] * 40 + ['P:Kai'] * 40 + ['G2'] * 40
+        lines, names = self.sp.one_voice(V, np.ones(120, dtype=bool), [5.0] * 120, who, {'Amy': V[:3], 'Kai': V[40:43]})
+        self.assertNotEqual(lines[0], lines[40])
+        self.assertEqual({names[lines[0]], names[lines[40]]}, {'Amy', 'Kai'})
+
+    def test_two_different_people_stay_two_speakers(self):
+        """The closest two people the user has named were 0.24 apart (2026-12-11)."""
+        np = self.np
+        amy = self.people['amy']
+        side = self.unit(self.people['kai'] - (self.people['kai'] @ amy) * amy)
+        other = 0.78 * amy + (1 - 0.78 ** 2) ** 0.5 * side                             # 0.22 apart
+        V = np.array([amy] * 10 + [other] * 10, dtype=np.float32)
+        lines, _ = self.sp.one_voice(V, np.ones(20, dtype=bool), [5.0] * 20, ['P:Amy'] * 10 + ['P:Kai'] * 10,
+                                     {'Amy': V[:3], 'Kai': V[10:13]})
+        self.assertEqual(len(set(lines)), 2)
+
     def test_naming_a_voice_and_moving_one_line(self):
         job = Path(tempfile.mkdtemp(prefix='voices-'))
         lines = '\n'.join(f'[00:{i:02d}] 第 {i} 句' for i in range(len(self.who)))

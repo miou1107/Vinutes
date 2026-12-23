@@ -438,6 +438,40 @@ class FinalRun(unittest.TestCase):
             os.environ.pop('MINUTES_MEETING_LANG', None)
         return out.read_text(encoding='utf-8').splitlines(), json.loads(out.with_suffix('.json').read_text()), buf.getvalue()
 
+    def heard_as_two(self, src, out):
+        """turns.py's part, done: one voice for 3.5 seconds, then another."""
+        import numpy as np
+        import turns
+        active = np.zeros((700, turns.VOICES), dtype=bool)
+        active[:350, 0] = active[350:, 1] = True
+        np.savez(turns.beside(out), active=active)
+        return subprocess.Popen([sys.executable, '-c', ''], stdout=subprocess.PIPE, text=True)
+
+    def test_a_line_two_people_talk_in_is_written_as_two(self):
+        text = '這個下週可以給嗎可以我禮拜三給你'
+        whisper = lambda audio, **kw: {'text': text, 'language': 'zh',    # noqa: E731
+                                       'segments': [{'start': 0.0, 'end': 7.0, 'text': text}]}
+        global fake_whisper
+        saved, tr.hear_voices, fake_whisper = (tr.hear_voices, fake_whisper), self.heard_as_two, whisper
+        try:
+            lines, meta, said = self.run_final()
+        finally:
+            tr.hear_voices, fake_whisper = saved
+        self.assertEqual(lines, ['[00:00] 這個下週可以給嗎', '[00:03] 可以我禮拜三給你'])
+        self.assertEqual(meta['lines'], [[0.0, 3.5], [3.5, 7.0]])
+        self.assertIn('1 cuts by voice', said)
+
+    def test_a_voice_model_that_does_not_start_costs_no_transcript(self):
+        def broken(src, out):
+            raise RuntimeError('no such library')
+        saved, tr.hear_voices = tr.hear_voices, broken
+        try:
+            lines, _, said = self.run_final()
+        finally:
+            tr.hear_voices = saved
+        self.assertEqual(len(lines), 7)
+        self.assertNotIn('cuts', said)
+
     def test_without_pieces_the_whole_file_is_transcribed(self):
         lines, meta, said = self.run_final()
         self.assertEqual(len(lines), 7)
@@ -520,7 +554,8 @@ class Qwen(unittest.TestCase):
         self.assertEqual(self.calls[0]['model'], tr.QWEN)
         self.assertEqual(self.calls[0]['language'], 'Chinese')
         self.assertTrue(self.calls[0]['context'].startswith(tr.HINT_HEAD))
-        self.assertEqual(segs, [[100.5, 100.9, '第一句。'], [101.5, 102.0, '第二句？']])  # recording time, with punctuation
+        self.assertEqual([seg[:3] for seg in segs], [[100.5, 100.9, '第一句。'], [101.5, 102.0, '第二句？']])   # recording time
+        self.assertEqual(segs[1][3], [[0, 101.5, 101.8], [2, 101.8, 102.0]])         # each word's place in it and its time
 
     def test_a_sentence_that_only_reads_the_context_back_is_dropped(self):
         ctx = '以下是會議。悠遊好好玩、搬站、UGC、Phyllis、Pitt、Alma、臺灣 PASS。'

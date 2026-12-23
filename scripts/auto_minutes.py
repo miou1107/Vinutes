@@ -229,6 +229,8 @@ def transcribe(job: Path, meta: dict):
     meta['language'] = spoken_language(job)
     write_json(job / 'job.json', meta)
     activity(job, t('assistant'), t('log_transcribed'))
+    if meta.get('started'):
+        read_calendar(job, meta)                     # who was invited: tell_voices() names nobody else
     tell_voices(job)
     shutil.rmtree(job / PIECES, ignore_errors=True)   # the transcript and the voices have everything the pieces had
     if audio.suffix == '.caf':                       # the transcript is safe, keep a small copy of the audio

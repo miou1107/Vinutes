@@ -9,8 +9,9 @@ Each transcript line gets a voice print (3D-Speaker CAM++, through sherpa-onnx) 
 transcribe.py noted for it in 逐字稿.json. Lines that sound like someone the user named before take that name;
 the rest are grouped by how alike they sound into 講者 A, 講者 B, ... (no head count needed). A group that is
 that person's own voice again joins them; a new voice needs 20 seconds of lines of 3 seconds or more, since the
-prints of 嗯 and 對 are noise; and a known voice heard in under 20 seconds of lines is not counted as there. Naming a group
-keeps a few of its prints in $MINUTES_HOME/voices/, so the next meeting knows that voice. Nothing leaves the Mac.
+prints of 嗯 and 對 are noise; and a known voice heard in under 20 seconds of lines is not counted as there. Voices
+that end up sounding the same are one person and are joined (one_voice). Naming a group keeps a few of its prints in
+$MINUTES_HOME/voices/, so the next meeting knows that voice. Nothing leaves the Mac.
 
 Files:
   <job>/講者.json   {"groups": {"A": {"name", "known", "seconds", "sample": [start, end]}},
@@ -48,6 +49,10 @@ SAME_VOICE = 0.25          # cosine distance: a group of unnamed lines this clos
                            # meeting is that person again (their short lines missed KNOWN; measured 0.01 to 0.16 on
                            # seven meetings, while two different people were never under 0.33)
 SAME_MARGIN = 0.1          # ... and this much closer to them than to any other named person
+ONE_VOICE = 0.15           # cosine distance: two voices of one meeting this close are one person, whatever names they
+                           # got (54 meetings to 2026-12-23: one person split in two was 0.02 to 0.15 apart, the
+                           # closest two people the user had named 0.24)
+NAME_SHARE = 0.25          # ... and a name found on less than this share of the joined voice does not name it
 KEEP = 300                 # prints kept per person, newest first
 RATE = 16000               # samples a second, the recording's own (live_transcribe.py reads it the same way)
 
@@ -274,6 +279,67 @@ def group(V, idx: list, dur) -> list[list[int]]:
     return groups
 
 
+def one_voice(V, ok, dur, who: list[str], people: dict) -> tuple[list[str], dict]:
+    """The voices of a meeting that are one person, joined: (each line's voice, {voice: name, '' for none}).
+
+    A person kept under two spellings of their name, or whose kept prints hold a colleague's lines too, comes out
+    of the matching in parts: some lines under one name, some under the other, and the lines in between, close to
+    both, under none. The parts sound the same, so they are joined closest first; two names that sound further apart
+    than that are two people, and a voice halfway between them does not make them one. The joined voice keeps a
+    name only when that name had a fair share of it and the whole voice is nearer to it than to anyone else: a
+    wrong name on a few minutes must not name an hour."""
+    import numpy as np
+    from briefs import same_name
+    lines = {}                                        # the prints of the short lines are noise: left out, as in group()
+    for i, k in enumerate(who):
+        if ok[i] and dur[i] >= 1.5:
+            lines.setdefault(k, []).append(i)
+    parts = [[k] for k in lines]
+    sums = [sum(V[i] * dur[i] for i in lines[k]) for k in lines]
+    alone = {k: s / np.linalg.norm(s) for k, s in zip(lines, sums)}
+
+    def two_people(a: list, b: list) -> bool:
+        return any(j.startswith('P:') and k.startswith('P:') and not same_name(j[2:], k[2:])
+                   and 1 - alone[j] @ alone[k] > ONE_VOICE for j in a for k in b)
+
+    while len(parts) > 1:
+        C = np.array([s / np.linalg.norm(s) for s in sums])
+        S = C @ C.T
+        for a in range(len(parts)):
+            S[a, a] = -9
+            for b in range(a):
+                if two_people(parts[a], parts[b]):
+                    S[a, b] = S[b, a] = -9
+        a, b = sorted(np.unravel_index(int(np.argmax(S)), S.shape))
+        if 1 - S[a, b] > ONE_VOICE:
+            break
+        parts[a] += parts[b]
+        sums[a] = sums[a] + sums[b]
+        del parts[b], sums[b]
+    talk = {}
+    for i, k in enumerate(who):
+        talk[k] = talk.get(k, 0.0) + dur[i]
+    names = {k: k[2:] if k.startswith('P:') else '' for k in talk}
+    into = {k: k for k in talk}
+    for part in parts:
+        if len(part) == 1:
+            continue
+        found = {}                                    # name -> seconds, two spellings of one person counted together
+        for k in sorted((k for k in part if names[k]), key=lambda k: -talk[k]):
+            n = next((n for n in found if same_name(n, names[k])), names[k])
+            found[n] = found.get(n, 0.0) + talk[k]
+        total, name = sum(talk[k] for k in part), ''
+        if any(s >= NAME_SHARE * total for s in found.values()):
+            mine = [i for k in part for i in lines[k]]
+            near = {n: float(np.mean([closeness(V[i], rows) for i in mine])) for n, rows in people.items()}
+            best = max(near, key=near.get)
+            name = next((n for n, s in found.items() if s >= NAME_SHARE * total and same_name(n, best)), '')
+        for k in part:
+            into[k] = part[0]
+        names[part[0]] = name
+    return [into[k] for k in who], {k: names[k] for k in dict.fromkeys(into.values())}
+
+
 def label(V, ok, spans, people: dict) -> dict:
     """Every line's voice: a named person when it clearly sounds like one, else a group of alike lines."""
     import numpy as np
@@ -338,6 +404,8 @@ def label(V, ok, spans, people: dict) -> dict:
             if j is None:
                 j = next((k for k in range(i + 1, len(spans)) if who[k]), None)
             who[i] = who[j] if j is not None else keys[0]
+    who, names = one_voice(V, ok, dur, who, people)
+    keys = [k for k in keys if k in names]
     talk = {k: 0.0 for k in keys}
     for i, k in enumerate(who):
         talk[k] += dur[i]
@@ -347,7 +415,7 @@ def label(V, ok, spans, people: dict) -> dict:
     for k in order:
         mine = [i for i in range(len(spans)) if who[i] == k]
         best = max(mine, key=lambda i: (dur[i] if dur[i] <= 20 else 0, -i))    # a clear stretch to listen to
-        groups[letter[k]] = {'name': k[2:] if k.startswith('P:') else '', 'known': k.startswith('P:'),
+        groups[letter[k]] = {'name': names[k], 'known': bool(names[k]),
                              'seconds': round(talk[k]), 'sample': [spans[best][0], spans[best][1]]}
     return {'groups': groups, 'lines': [letter[k] for k in who], 'fixed': {}}
 

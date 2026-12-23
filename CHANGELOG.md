@@ -1,5 +1,9 @@
 # Changelog
 
+## v0.4.43 (2026-12-24)
+
+- One person is listed as several speakers much less often. In a meeting of three, People listed eight voices, and five had to be removed by hand; a one-on-one listed six. A person whose voice Vinutes keeps under two spellings of a name came out in parts: some lines under one name, some under the other, and the lines in between under 講者 B. Voices that sound the same are now joined into one speaker before the minutes are written: the one-on-one shows two, the meeting of three shows five. The two extra voices left in that meeting do not sound enough like anyone else to be joined, so you still remove them by hand. Two people you named who sound different stay two speakers. A joined voice takes a name only when enough of it matched that name and it sounds nearest to that person; otherwise it is 講者 X for you to pick. Meetings already written keep their list.
+
 ## v0.4.42 (2026-12-13)
 
 - The words in a chart stay whole and inside their boxes. A flow chart cut a step's name after 12 characters and its note after 14, so 提交 Google Search Console showed as 提交 Google Se, and a long name ran out of its box over the arrows or past the edge of the picture. A step's name now keeps up to 24 characters and its note up to 30; words that do not fit a box go on to the next line, an English word stays whole, and the boxes in a row grow together to hold them. Five or six steps are drawn as two rows of three, so each box is wider. A bar chart's long names and a pie chart's legend wrap the same way instead of running off the picture. Charts already in the minutes look the same until they are drawn again.

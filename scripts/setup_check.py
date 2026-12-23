@@ -40,6 +40,7 @@ import ai_runner  # noqa: E402
 import google_setup as gs  # noqa: E402
 from i18n import t  # noqa: E402
 
+import turns  # noqa: E402
 import transcribe as tr  # noqa: E402  (the speech models: which one is chosen, where each one's files are)
 
 SPEECH = tr.MODEL                                   # Whisper, the default; on every Mac
@@ -48,7 +49,7 @@ QWEN_BYTES = 4_000_000_000                          # Qwen3-ASR 1.7B 8-bit (2.2 
 VOICE = gs.CONFIG / 'models' / 'campplus.onnx'
 VOICE_URL = ('https://github.com/k2-fsa/sherpa-onnx/releases/download/speaker-recongition-models/'
              '3dspeaker_speech_campplus_sv_zh_en_16k-common_advanced.onnx')
-VOICE_BYTES = 28_500_000
+VOICE_BYTES = 28_500_000                            # then turns.py's model, which hears who is talking when
 RUNNING = gs.CONFIG / 'setup-running.json'          # {"speech"|"voice"|"login"|"ai-<ai>": pid} of background jobs
 FAILED = gs.CONFIG / 'setup-failed.json'            # {"speech"|"voice"|"ai-<ai>": why} of a job that did not finish
 # per AI: {"signed": true once seen signed in, "test": the short answer's result, "email": the account it was for}
@@ -140,12 +141,17 @@ def speech() -> dict:
     return {'state': 'done' if ready else 'todo', **common, **({} if ready else {'failed': 'speech' in failed()})}
 
 
+def voice_here() -> bool:
+    return VOICE.is_file() and VOICE.stat().st_size > 1_000_000
+
+
 def voice() -> dict:
+    """The two models that tell the speakers apart: whose voice it is, and who is talking when."""
     if 'voice' in running():
-        part = VOICE.with_suffix('.onnx.part')
-        got = part.stat().st_size if part.is_file() else 0
-        return {'state': 'loading', 'pct': min(99, int(got * 100 / VOICE_BYTES))}
-    if VOICE.is_file() and VOICE.stat().st_size > 1_000_000:
+        size = lambda f: f.stat().st_size if f.is_file() else 0    # noqa: E731
+        got = (min(size(VOICE), VOICE_BYTES) or size(VOICE.with_suffix('.onnx.part'))) + size(turns.PART)
+        return {'state': 'loading', 'pct': min(99, int(got * 100 / (VOICE_BYTES + turns.PACKED)))}
+    if voice_here() and turns.here():
         return {'state': 'done'}
     return {'state': 'todo', 'failed': 'voice' in failed()}
 
@@ -319,11 +325,13 @@ def fetch(what: str):
             for repo in speech_repos(tr.speech_model()):
                 snapshot_download(repo)
         else:
-            VOICE.parent.mkdir(parents=True, exist_ok=True)
-            part = VOICE.with_suffix('.onnx.part')
-            with urllib.request.urlopen(VOICE_URL, timeout=60) as src, part.open('wb') as dst:
-                shutil.copyfileobj(src, dst, 1 << 20)
-            part.replace(VOICE)
+            if not voice_here():
+                VOICE.parent.mkdir(parents=True, exist_ok=True)
+                part = VOICE.with_suffix('.onnx.part')
+                with urllib.request.urlopen(VOICE_URL, timeout=60) as src, part.open('wb') as dst:
+                    shutil.copyfileobj(src, dst, 1 << 20)
+                part.replace(VOICE)
+            turns.fetch()
     except Exception as err:                          # the page says the last download did not finish
         FAILED.write_text(json.dumps({**failed(), what: f'{err.__class__.__name__}: {err}'[:300]}))
         raise

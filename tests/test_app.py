@@ -3062,6 +3062,58 @@ class MailDefaults(Flows):
         self.assertEqual(mail['missing'], ['陳小姐', 'Evan'])                 # two Erics: the user picks one
         self.assertNotIn('', mail['to'])
 
+    def test_the_recipients_follow_the_people_changed_after_the_meeting_was_opened(self):
+        """Vin 2026-12-24: someone taken off under 人員 was still a recipient until the meeting was opened again."""
+        self.md_path.write_text(MINUTES.replace('Amy、Kai', 'Amy、Kai、陳小姐'), encoding='utf-8')
+        opened = minutes_app.mail_defaults(self.job())
+        self.assertIn('kai@example.com', opened['to'])
+        minutes_app.cmd_people(self.job(), 'remove', 'Kai')
+        minutes_app.cmd_people(self.job(), 'remove', '陳小姐')
+        minutes_app.cmd_recipients(self.job())
+        got = self.outs[-1]
+        self.assertEqual(got['people'], [{'name': 'Amy Chen', 'mail': 'amy@example.com'}, {'name': '黃建國 Vin', 'mail': 'vinston@example.com'}])
+        self.assertEqual((got['to'], got['missing']), (['amy@example.com', 'vinston@example.com'], []))
+        minutes_app.cmd_people(self.job(), 'add', 'Kai')
+        minutes_app.cmd_recipients(self.job())
+        self.assertIn('kai@example.com', self.outs[-1]['to'])
+
+    def test_someone_taken_off_stays_off_whatever_the_ai_or_the_last_mail_listed(self):
+        self.md_path.write_text(MINUTES, encoding='utf-8')
+        (self.job_dir / '行事曆.json').write_text(json.dumps({
+            'title': '週會', 'guests': [{'name': 'Amy Chen', 'email': 'amy@example.com'}, {'name': 'Kai', 'email': 'kai@example.com'}],
+            'host': '', 'departments': [], 'participants': []}, ensure_ascii=False), encoding='utf-8')
+        result = json.loads((self.job_dir / 'result.json').read_text(encoding='utf-8'))
+        result['mail']['to'] = ['kai@example.com', 'amy@example.com']
+        (self.job_dir / 'result.json').write_text(json.dumps(result, ensure_ascii=False), encoding='utf-8')
+        self.assertIn('kai@example.com', minutes_app.mail_defaults(self.job())['to'])
+        minutes_app.cmd_people(self.job(), 'remove', 'Kai')
+        minutes_app.cmd_recipients(self.job())
+        self.assertEqual(self.outs[-1]['to'], ['amy@example.com', 'vinston@example.com'])
+
+    def test_an_invited_person_two_contacts_could_be_gets_the_invitations_address(self):
+        self.c.learn('eric.one@example.com', 'Eric', 'directory')
+        (self.job_dir / '行事曆.json').write_text(json.dumps({
+            'title': '週會', 'guests': [{'name': 'Eric', 'email': 'eric.two@example.com'}],
+            'host': '', 'departments': [], 'participants': []}, ensure_ascii=False), encoding='utf-8')
+        self.md_path.write_text(MINUTES, encoding='utf-8')
+        mail = minutes_app.mail_defaults(self.job())
+        self.assertEqual(self.c.address_of('Eric'), '')
+        self.assertIn({'name': 'Eric', 'mail': 'eric.two@example.com'}, mail['people'])
+
+    def test_a_name_that_says_which_person_is_not_given_the_invited_namesake(self):
+        (self.job_dir / '行事曆.json').write_text(json.dumps({
+            'title': '週會', 'guests': [{'name': 'Amy', 'email': 'amy@example.com'}],
+            'host': '', 'departments': [], 'participants': []}, ensure_ascii=False), encoding='utf-8')
+        self.md_path.write_text(MINUTES_WITH_PURPOSE.replace('Amy、Kai', 'Amy（票務公司）、Kai'), encoding='utf-8')
+        mail = minutes_app.mail_defaults(self.job())
+        self.assertIn({'name': 'Amy（票務公司）', 'mail': ''}, mail['people'])
+
+    def test_opening_the_mail_does_not_wait_for_the_company_directory(self):
+        asked = []
+        self.c.refresh_directory = lambda: asked.append(1)
+        minutes_app.cmd_recipients(self.job())
+        self.assertEqual(asked, [])
+
     def test_sending_remembers_a_corrected_name_to_its_address(self):
         self.c.learn('ericzhuang@example.com', '莊宗庭', 'directory')
         self.c.learn('erichsu@example.com', '許恩碩', 'directory')
@@ -4987,6 +5039,140 @@ def js_function(src: str, start: str) -> str:
         if depth == 0:
             return src[at:j + 1]
     raise AssertionError(start)
+
+
+class MailRecipients(unittest.TestCase):
+    """The mail's recipients in the window: asked again each time the sheet opens and by 重新整理, which like 全部移除
+    asks first (Vin 2026-12-24, prototypes/mail-tidy.html)."""
+    src = (WINDOW / 'app.js').read_text(encoding='utf-8')
+
+    def run_js(self, script: str):
+        if not shutil.which('node'):
+            self.skipTest('node is not installed')
+        code = '\n'.join([
+            "const S = { sel: 'm1', sheet: 'mail', peopleBusy: false, peopleLater: {}, peopleSending: {}, d: { mail: { people: [], to: [] } }, mail: { rcpts: [], err: '' } };",
+            'const drawn = []; let answer = async () => ({}); const flush = async () => {}; const showMailNote = () => {};',
+            'const renderRcpts = () => drawn.push(S.mail.loading); const call = (cmd, a) => answer(cmd, a);',
+            next(line for line in self.src.splitlines() if line.startswith('const peopleQueued')),
+            js_function(self.src, 'function rcptsOf'), js_function(self.src, 'async function loadRcpts'),
+            js_function(self.src, 'function shortName'),
+            f'(async () => {{ {script} }})();'])
+        return json.loads(subprocess.run(['node', '-e', code], capture_output=True, text=True, check=True, timeout=10).stdout)
+
+    def test_the_new_people_replace_the_old_and_whoever_was_added_meanwhile_stays(self):
+        out = self.run_js("""
+          S.mail.rcpts = [{ name: 'Kai', mail: 'kai@example.com' }, { name: 'Lee', mail: '' }];
+          answer = async () => { S.mail.rcpts.push({ name: 'Mia', mail: 'mia@example.com' }, { name: 'A', mail: 'amy@example.com' });
+            return { people: [{ name: 'Amy', mail: 'amy@example.com' }], to: ['amy@example.com', 'me@example.com'] }; };
+          await loadRcpts();
+          console.log(JSON.stringify({ rcpts: S.mail.rcpts.map((r) => r.mail), kept: S.d.mail.to, loading: S.mail.loading, drawn }));""")
+        self.assertEqual(out['rcpts'], ['amy@example.com', 'me@example.com', 'mia@example.com'])
+        self.assertEqual(out['kept'], ['amy@example.com', 'me@example.com'])      # the next opening starts from these
+        self.assertEqual((out['loading'], out['drawn']), (False, [True, False]))
+
+    def test_a_failed_answer_keeps_the_list_and_only_a_refresh_by_hand_says_so(self):
+        out = self.run_js("""
+          S.mail.rcpts = [{ name: 'Kai', mail: 'kai@example.com' }];
+          answer = async () => { throw new Error('offline'); };
+          await loadRcpts(); const quiet = S.mail.err;
+          await loadRcpts(true);
+          console.log(JSON.stringify({ n: S.mail.rcpts.length, quiet, err: S.mail.err, loading: S.mail.loading }));""")
+        self.assertEqual(out, {'n': 1, 'quiet': '', 'err': 'offline', 'loading': False})
+
+    def test_it_waits_for_a_change_under_people_still_on_its_way(self):
+        out = self.run_js("""
+          S.peopleBusy = true; let asked = null;
+          answer = async () => { asked = S.peopleBusy; return { people: [], to: [] }; };
+          setTimeout(() => { S.peopleBusy = false; }, 120);
+          await loadRcpts();
+          console.log(JSON.stringify(asked));""")
+        self.assertIs(out, False)
+
+    def test_it_waits_for_a_voice_named_while_the_ai_works(self):
+        out = self.run_js("""
+          S.peopleLater.m1 = { B: 'Mia' }; let asked = null; let said = false;
+          answer = async () => { asked = Object.keys(S.peopleLater.m1).length; return { people: [], to: [] }; };
+          setTimeout(() => { said = S.mail.queued; delete S.peopleLater.m1.B; }, 120);
+          await loadRcpts();
+          console.log(JSON.stringify({ asked, said, after: S.mail.queued }));""")
+        self.assertEqual(out, {'asked': 0, 'said': True, 'after': False})
+
+    def run_dom(self, script: str):
+        """The sheet's own functions on stand-in elements: what each one shows, and what a click on it does."""
+        if not shutil.which('node'):
+            self.skipTest('node is not installed')
+        names = ('function shortName', 'function rcptHTML', 'function renderRcpts', 'function askRcpts', 'function rcptAskHTML',
+                 'function drawRcptAsk', 'function wireRcptAsk', 'function takeTyped')
+        code = '\n'.join([
+            "const els = {}; const el = () => ({ innerHTML: '', textContent: '', value: '', disabled: false, cls: new Set(), on: {}, focus() {},",
+            '  classList: { toggle(c, y) { this.o.cls[y ? "add" : "delete"](c); } }, addEventListener(k, f) { this.on[k] = f; } });',
+            "for (const id of ['#rcptList', '#rcptCount', '#rcptClear', '#rcptRefresh', '#rcptLost', '#addTo', '#sheet', '#rcptYes', '#rcptNo'])",
+            '  { els[id] = el(); els[id].classList.o = els[id]; }',
+            "els['#sheet'].insertAdjacentHTML = (w, html) => { if (html) { els['#rcptAsk'] = { html, remove() { delete els['#rcptAsk']; } }; } };",
+            'const $ = (s) => els[s] || null; const esc = (x) => String(x); const ICON = { xs: "x" };',
+            'const t = (k, n) => (n === undefined ? k : `${k}:${n}`); const mailTo = () => S.mail.rcpts.filter((r) => r.mail).map((r) => r.mail);',
+            'const showMailNote = () => {}; const renderRcptMenu = () => {}; const loaded = []; const loadRcpts = (x) => loaded.push(x);',
+            "const S = { mail: { rcpts: [{ name: 'Amy', mail: 'amy@example.com' }, { name: 'Lee', mail: '' }], ask: '', typed: 'Lee', filling: 'Lee', seq: 0 } };",
+            *(js_function(self.src, n) for n in names), script])
+        return json.loads(subprocess.run(['node', '-e', code], capture_output=True, text=True, check=True, timeout=10).stdout)
+
+    def test_the_people_without_an_address_stand_on_their_own_line(self):
+        out = self.run_dom("""
+          renderRcpts(); const shut = els['#rcptLost'].innerHTML; S.mail.showLost = true; S.mail.loading = true; renderRcpts();
+          console.log(JSON.stringify({ list: els['#rcptList'].innerHTML, shut, open: els['#rcptLost'].innerHTML,
+            count: els['#rcptCount'].textContent, waits: els['#rcptRefresh'].disabled, dim: els['#rcptList'].cls.has('waiting') }));""")
+        self.assertIn('Amy', out['list'])
+        self.assertNotIn('Lee', out['list'])
+        self.assertIn('rcpt_lost:1', out['shut'])
+        self.assertNotIn('Lee', out['shut'])
+        self.assertIn('data-i="1" title="Lee', out['open'])                       # its place in the whole list, not in this line
+        self.assertEqual((out['count'], out['waits'], out['dim']), ('rcpt_count:1', True, True))
+
+    def test_removing_everyone_and_refreshing_happen_only_after_a_yes(self):
+        out = self.run_dom("""
+          askRcpts('clear'); const asked = !!els['#rcptAsk'], still = S.mail.rcpts.length;
+          els['#rcptNo'].on.click(); const no = [S.mail.rcpts.length, !!els['#rcptAsk'], S.mail.typed];
+          askRcpts('refresh'); const warns = els['#rcptAsk'].html.includes('rcpt_refresh_warn'), before = loaded.length;
+          els['#rcptYes'].on.click(); const refreshed = [before, loaded.length, S.mail.filling];
+          askRcpts('clear'); els['#rcptYes'].on.click();
+          console.log(JSON.stringify({ asked, still, no, warns, refreshed, left: S.mail.rcpts.length,
+            lost: els['#rcptLost'].innerHTML, hidden: els['#rcptClear'].cls.has('hidden') }));""")
+        self.assertEqual(out, {'asked': True, 'still': 2, 'no': [2, False, 'Lee'], 'warns': True, 'refreshed': [0, 1, ''],
+                               'left': 0, 'lost': '', 'hidden': True})
+
+    def test_a_typed_address_joins_once(self):
+        out = self.run_dom("""
+          els['#addTo'].value = 'New@Example.com, amy@example.com'; const took = takeTyped();
+          els['#addTo'].value = 'half a na'; const none = takeTyped();
+          console.log(JSON.stringify({ took, none, mails: mailTo(), box: els['#addTo'].value }));""")
+        self.assertEqual(out, {'took': True, 'none': False, 'mails': ['amy@example.com', 'new@example.com'], 'box': 'half a na'})
+
+    def test_the_attachment_answer_does_not_draw_the_sheet_again(self):
+        render = js_function(self.src, 'function renderMail()')
+        self.assertNotIn('renderMail()', render[render.index("call('mailPrepare'"):])
+
+    def test_another_meeting_opened_meanwhile_is_left_alone(self):
+        out = self.run_js("""
+          const m = S.mail; m.rcpts = [{ name: 'Kai', mail: 'kai@example.com' }];
+          answer = async () => { S.sel = 'm2'; S.sheet = null; S.d = { mail: { people: [], to: ['other@example.com'] } };
+            return { people: [], to: ['amy@example.com'] }; };
+          await loadRcpts();
+          console.log(JSON.stringify({ to: S.d.mail.to, n: m.rcpts.length }));""")
+        self.assertEqual(out, {'to': ['other@example.com'], 'n': 1})
+
+    def test_a_name_with_a_bracket_reads_as_name_and_alias(self):
+        names = ['王小明(Ming)', '郭子維(Will(Willy))', '李佳穎（Joanna）', 'Amy Chen', 'amy@example.com', '主管（處長 Leo）']
+        out = self.run_js(f"console.log(JSON.stringify({json.dumps(names)}.map(shortName)));")
+        self.assertEqual(out, [['王小明', 'Ming'], ['郭子維', 'Will'], ['李佳穎', 'Joanna'], ['Amy Chen', ''],
+                               ['amy@example.com', ''], ['主管', '處長 Leo']])
+
+    def test_both_buttons_ask_first(self):
+        render = js_function(self.src, 'function renderMail()')
+        self.assertIn("$('#rcptRefresh').addEventListener('click', () => askRcpts('refresh'))", render)
+        self.assertIn("$('#rcptClear').addEventListener('click', () => askRcpts('clear'))", render)
+        self.assertIn('loadRcpts(true)', js_function(self.src, 'function wireRcptAsk'))
+        self.assertIn('loadRcpts();', js_function(self.src, 'function openMail'))
+        self.assertIn('"recipients"', (WINDOW.parent / 'MeetingRecorder.swift').read_text(encoding='utf-8'))
 
 
 class QuietList(unittest.TestCase):

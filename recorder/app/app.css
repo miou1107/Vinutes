@@ -319,8 +319,21 @@ input, textarea, select { font: inherit; color: var(--text); -webkit-user-select
 .ac { margin-top: 4px; border: 1px solid var(--field-line); border-radius: 8px; background: var(--field); padding: 4px; }
 /* the mail sheet's recipients: a chip without an address is dashed; the people offered while typing drop below the box */
 .tokens { position: relative; }
+.rbar { display: flex; align-items: center; gap: 12px; margin-bottom: 4px; min-height: 20px; }
+.rbar b { margin-right: auto; font-weight: 600; }
+/* four to a row, names only; a long list scrolls inside its box, so the mail's text stays in view */
+.rlist { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 4px; padding: 6px; max-height: 178px; overflow: auto; }
+.rlist:empty { display: none; }
+.rlist.waiting { opacity: 0.5; pointer-events: none; }
+.token span { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .token small { color: var(--muted); font-size: 11px; margin-left: 4px; }
-.token.missing { border-style: dashed; border-color: var(--amber); color: var(--yellow-label); cursor: text; }
+.radd { display: flex; padding: 6px 10px; }
+.rlist:not(:empty) + .radd { border-top: 1px solid var(--line); }
+.rlost { margin-top: 6px; font-size: 12px; color: var(--yellow-label); }
+.rlost:empty { display: none; }
+.rlost .plink { margin-left: 10px; }
+.rlost .rlist { margin-top: 4px; max-height: 120px; border: 1px dashed var(--amber); border-radius: 6px; }
+.rlost .token { background: none; color: var(--yellow-label); cursor: text; }
 .ac.rcpts { position: absolute; left: 0; top: calc(100% + 2px); z-index: 6; min-width: 320px; max-width: 100%; box-shadow: 0 8px 24px rgba(0,0,0,.2); }
 .ac.rcpts .aci { display: flex; gap: 10px; align-items: baseline; }
 .ac.rcpts .aci small { color: var(--muted); font-size: 12px; }
@@ -494,8 +507,8 @@ input, textarea, select { font: inherit; color: var(--text); -webkit-user-select
 .grid .k { color: var(--muted); text-align: right; }
 .field { width: 100%; min-height: 28px; border: 1px solid var(--field-line); border-radius: 6px; background: var(--field); padding: 0 8px;
          display: flex; align-items: center; font-size: 13px; }
-.tokens { flex-wrap: wrap; gap: 6px; padding: 4px 6px; min-height: 34px; }
-.token { display: inline-flex; align-items: center; gap: 4px; background: var(--blue-bg); color: var(--blue-ink); border-radius: 4px; padding: 2px 4px 2px 8px; }
+.tokens { display: block; padding: 0; min-height: 34px; }
+.token { display: flex; align-items: center; gap: 4px; min-width: 0; background: var(--blue-bg); color: var(--blue-ink); border-radius: 4px; padding: 2px 4px 2px 8px; }
 .token button { all: unset; cursor: pointer; display: flex; padding: 2px; }
 .tokens input { flex: 1; min-width: 120px; border: none; outline: none; background: transparent; font-size: 13px; }
 .seg { display: inline-flex; padding: 2px; border-radius: 8px; background: var(--line); }

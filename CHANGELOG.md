@@ -1,5 +1,12 @@
 # Changelog
 
+## v0.4.44 (2026-12-24)
+
+- The recipients in 發送信件 follow the People tab. Someone taken off there stayed a recipient, either until another meeting was opened and this one again, or for good when the calendar event listed them; now the list is the meeting's people each time the mail opens.
+- 全部移除 above the recipients empties the list, so a mail for two people no longer means removing everyone else by hand. 重新整理 brings the meeting's people back, without whoever was added or removed by hand. Each asks once before it changes anything.
+- The recipients are easier to read. They stand four to a row with the name and nickname only; the address shows when the pointer rests on a name. People Vinutes has no address for used to sit in the middle of the list; now one line says how many will not get the mail, and 查看 lists them. A long list scrolls inside its box, so the mail's text stays in view. The design is `prototypes/mail-tidy.html`.
+- Choosing Word or PDF no longer interrupts what is being typed while the file is prepared, and it works before there is a recipient.
+
 ## v0.4.43 (2026-12-24)
 
 - The speakers of a meeting come out right much more often. A meeting of three people used to list eight voices in the People tab, five of them removed by hand; the same recording now lists three. The transcript often wrote a question and its answer as one line, and the whole line went to one of the two people. Vinutes now listens to the recording for who is talking when, cuts the line where the voice changes, and gives each part to who said it. On eight meetings of two to seven people, checked by pitch (a man's voice is lower than a woman's), 96% of the talk has a speaker of the right kind, up from 94%. At those meetings 13 extra voices had been removed by hand; two are left now, both at one meeting.

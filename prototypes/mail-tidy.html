@@ -1,0 +1,110 @@
+<!doctype html>
+<html lang="zh-Hant">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>寄信視窗的收件人</title>
+<style>
+  :root { --panel:#f6f6f8; --field:#fff; --field-line:#cfcfd6; --muted:#6e6e73; --text:#1d1d1f; --blue:#0a64d8; --blue-ink:#1c4f9e; --blue-bg:#f3f7ff; --blue-line:#c9d6ee; --amber:#f0b400; --yellow-label:#8a6100; --hover:#e0e0e6; }
+  * { box-sizing:border-box; }
+  body { margin:0; padding:24px 16px 40px; background:#e9eaee; color:var(--text); font:13px/1.5 -apple-system, BlinkMacSystemFont, "PingFang TC", sans-serif; }
+  .wrap { display:flex; flex-wrap:wrap; gap:28px; justify-content:center; align-items:flex-start; }
+  .col { width:660px; max-width:100%; }
+  .tag { display:inline-block; font-size:13px; font-weight:600; padding:3px 12px; border-radius:12px; margin-bottom:8px; }
+  .asis .tag { background:#fde2e1; color:#9b1c1c; }
+  .tobe .tag { background:#dff3e3; color:#14532d; }
+  .sheet { padding:18px 20px; background:var(--panel); border-radius:12px; display:flex; flex-direction:column; gap:12px; }
+  .asis .sheet { border:2px solid #f3b4b4; }
+  .tobe .sheet { border:2px solid #9ed8b4; }
+  h3 { margin:0; font-size:15px; }
+  .grid { display:grid; grid-template-columns:56px minmax(0,1fr); gap:10px; align-items:center; }
+  .k { color:var(--muted); text-align:right; }
+  .top { align-self:start; padding-top:6px; }
+  .field { width:100%; min-height:28px; border:1px solid var(--field-line); border-radius:6px; background:var(--field); padding:0 8px; display:flex; align-items:center; }
+  .tokens { flex-wrap:wrap; gap:6px; padding:4px 6px; }
+  .token { display:inline-flex; align-items:center; gap:4px; background:var(--blue-bg); color:var(--blue-ink); border-radius:4px; padding:2px 4px 2px 8px; }
+  .token small { color:var(--muted); font-size:11px; margin-left:4px; }
+  .missing { border:1px dashed var(--amber); color:var(--yellow-label); }
+  .x { all:unset; cursor:pointer; padding:0 4px; opacity:.6; }
+  .x:hover { opacity:1; }
+  input { flex:1; min-width:120px; border:none; outline:none; background:transparent; font:inherit; }
+  .bar { display:flex; align-items:center; gap:12px; margin-bottom:4px; min-height:22px; }
+  .bar b { font-weight:600; }
+  .link { all:unset; cursor:pointer; color:var(--blue); }
+  .link:hover { text-decoration:underline; }
+  .bar b { margin-right:auto; }
+  .tobe .sheet { position:relative; }
+  .veil { position:absolute; inset:0; border-radius:10px; background:rgba(0,0,0,.28); display:flex; justify-content:center; align-items:flex-start; padding-top:56px; }
+  .confirm { width:360px; background:var(--panel); border-radius:12px; padding:18px 20px; display:flex; flex-direction:column; gap:10px; box-shadow:0 16px 40px rgba(0,0,0,.3); }
+  .confirm p { margin:0; color:#b42318; }
+  .confirm button { font:inherit; cursor:pointer; padding:4px 16px; border-radius:6px; border:1px solid var(--field-line); background:var(--field); }
+  .confirm .yes { background:var(--blue); color:#fff; border-color:var(--blue); }
+  .confirm .yes.red { background:#b42318; border-color:#b42318; }
+  .box { border:1px solid var(--field-line); border-radius:6px; background:var(--field); }
+  .people { display:grid; grid-template-columns:repeat(4, minmax(0,1fr)); gap:4px; padding:6px; max-height:178px; overflow:auto; }
+  .people:empty { display:none; }
+  .p { display:flex; align-items:center; background:var(--blue-bg); border-radius:4px; padding:2px 2px 2px 8px; color:var(--blue-ink); min-width:0; }
+  .p span { flex:1; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+  .p small { color:var(--muted); font-size:11px; margin-left:4px; }
+  .add { display:flex; padding:6px 10px; border-top:1px solid #ececf0; }
+  .people:empty + .add { border-top:none; }
+  .lost { margin-top:6px; font-size:12px; color:var(--yellow-label); }
+  .lost .people { border:1px dashed var(--amber); border-radius:6px; margin-top:4px; max-height:120px; }
+  .lost .p { background:none; color:var(--yellow-label); }
+  .body { height:64px; border:1px solid var(--field-line); border-radius:6px; background:var(--field); padding:8px 12px; color:var(--muted); }
+  .btns { display:flex; justify-content:flex-end; gap:8px; }
+  .btns span { padding:4px 16px; border-radius:6px; border:1px solid var(--field-line); background:var(--field); }
+  .btns .go { background:var(--blue); color:#fff; border-color:var(--blue); }
+</style>
+</head>
+<body>
+<div class="wrap">
+  <div class="col asis"><span class="tag">目前的畫面</span><div class="sheet" id="a"></div></div>
+  <div class="col tobe"><span class="tag">調整後的畫面</span><div class="sheet" id="b"></div></div>
+</div>
+<script>
+// invented names only
+const all = [
+  ['王小明','Ming','mingwang'],['李佳穎','joannalee','joannalee'],['陳大文',''],['林美玲','May','maylin'],['張志強','jasonchang','jasonchang'],
+  ['黃雅婷','abbyhuang',''],['吳建宏','Ken','kenwu'],['劉家豪','Howard','howardliu'],['蔡宜君','tsaiyichun','tsaiyichun'],['主管（業務處處長 Leo）',''],
+  ['鄭宇翔','Leo','leocheng'],['許怡君','Irene','irenehsu'],['郭子維','Will(Willy)','willkuo'],['周佩珊','peggy chou',''],['徐浩然','Hank','hankhsu'],
+  ['何思妤','Cindy','cindyho'],['謝承恩','Ethan','ethanhsieh'],['蘇雅雯','Vivian','viviansu'],['各單位主管（[請補姓名]）',''],['楊博凱','bryanyang','bryanyang'],
+  ['曾心怡','Sunny','sunnytseng'],['廖俊傑','Jack','jackliao'],['賴詩涵','Hannah','hannahlai'],['業務處全體同仁',''],['葉冠廷','Tim','timyeh'],
+  ['邱淑芬','Fanny','fannychiu'],['潘柏翰','Eric',''],['簡郁婷','Tiffany','tiffanychien'],['方志偉','David','davidfang'],['羅婉瑜','Wanda','wandalo'],
+].map(([n, a, m]) => ({ n, a: a || '', m: m ? m + '@example.com' : '' }));
+const esc = (s) => s.replace(/[&<>"]/g, (c) => `&#${c.charCodeAt(0)};`);
+const rest = `<div class="grid"><span class="k">主旨</span><div class="field">業務處處會 會議紀錄</div></div>
+  <div class="body">各位好，會議紀錄如下⋯</div><div class="btns"><span>取消</span><span class="go">寄出</span></div>`;
+
+document.querySelector('#a').innerHTML = `<h3>發送信件</h3><div class="grid"><span class="k top">收件人</span><div class="field tokens">` +
+  all.map((p) => { const name = p.a ? `${p.n}(${p.a})` : p.n;
+    return `<span class="token${p.m ? '' : ' missing'}"><span>${esc(name)}</span><small>${p.m || '找不到信箱'}</small><i class="x">✕</i></span>`; }).join('') +
+  `<input placeholder="打名字或信箱"></div></div>${rest}`;
+
+let list = all.slice(), asking = '', open = false;
+const ASK = {
+  clear: ['移除全部收件人？', '', '移除'],
+  refresh: ['重新整理收件人？', '注意！手動加入或移除的人將不保留', '重新整理'],
+};
+const chip = (p) => { const alias = p.a.replace(/\(.*$/, '').trim();
+  return `<div class="p" title="${esc(p.m || '找不到信箱')}"><span>${esc(p.n)}${alias ? `<small>${esc(alias)}</small>` : ''}</span><button class="x" data-i="${all.indexOf(p)}" aria-label="移除">✕</button></div>`; };
+function draw() {
+  const ok = list.filter((p) => p.m), lost = list.filter((p) => !p.m);
+  document.querySelector('#b').innerHTML = `<h3>發送信件</h3><div class="grid"><span class="k top" style="padding-top:2px">收件人</span><div>
+    <div class="bar"><b>${ok.length} 人</b><button class="link" id="refresh">重新整理</button>${list.length ? '<button class="link" id="clear">全部移除</button>' : ''}</div>
+    <div class="box"><div class="people">${ok.map(chip).join('')}</div><div class="add"><input placeholder="打名字或信箱"></div></div>
+    ${lost.length ? `<div class="lost">${lost.length} 人找不到信箱，不會收到信　<button class="link" id="more">${open ? '收合' : '查看'}</button>${open ? `<div class="people">${lost.map(chip).join('')}</div>` : ''}</div>` : ''}
+    </div></div>${rest}${asking ? `<div class="veil"><div class="confirm" role="alertdialog"><h3>${ASK[asking][0]}</h3>${ASK[asking][1] ? `<p>${ASK[asking][1]}</p>` : ''}<div class="btns"><button id="no">取消</button><button class="yes${asking === 'clear' ? ' red' : ''}" id="yes">${ASK[asking][2]}</button></div></div></div>` : ''}`;
+  const on = (id, f) => { const e = document.getElementById(id); if (e) e.onclick = () => { f(); draw(); }; };
+  on('clear', () => { asking = 'clear'; });
+  on('refresh', () => { asking = 'refresh'; });
+  on('no', () => { asking = ''; });
+  on('yes', () => { list = asking === 'clear' ? [] : all.slice(); asking = ''; });
+  on('more', () => { open = !open; });
+  if (asking) document.getElementById('no').focus();
+  document.querySelectorAll('#b button.x').forEach((x) => { x.onclick = () => { list = list.filter((p) => p !== all[x.dataset.i]); draw(); }; });
+}
+draw();
+</script>
+</body>
+</html>

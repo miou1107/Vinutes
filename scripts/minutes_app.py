@@ -2839,27 +2839,30 @@ def finished_body(body: str) -> str:
     return '\n\n'.join(kept).strip()
 
 
-def mail_defaults(job: Job) -> dict | None:
-    """What the mail sheet opens with. The recipients are the meeting's people (人員), each with the address the
-    calendar invitation, the company directory or an earlier mail gave them (contacts.py), plus the user; a person
-    without one is listed under `missing`. The body gets the meeting's purpose and highlights (mail_body)."""
-    mail = job.result.get('mail')
-    if not isinstance(mail, dict):
-        return None
+def mail_people(job: Job, directory: bool = True) -> dict:
+    """The mail's recipients: the meeting's people (人員), each with the address the calendar invitation, the company
+    directory or an earlier mail gave them (contacts.py), plus the user; a person without one is listed under
+    `missing`. The AI's own list and the last mail's are not used: they would bring back someone taken off since.
+    directory=False leaves out the once-a-day directory refresh, which can wait a minute for Google."""
     import contacts
     mine = (owner() or '').lower()
-    known = set(calendar_people(job))
-    contacts.refresh_directory()                      # once a day; nothing when offline
+    if directory:
+        contacts.refresh_directory()                  # once a day; nothing when offline
     if mine:
         contacts.learn(mine, sender_name() or mine.split('@')[0], 'self')
+    invited: dict[str, set] = {}                      # the invitation's own names, whole
     for g in read_json(job.dir / '行事曆.json').get('guests') or []:
         if isinstance(g, dict) and g.get('email'):
+            invited.setdefault(' '.join((g.get('name') or '').split()).casefold(), set()).add(g['email'].lower())
             contacts.learn(g['email'], g.get('name') or '', 'calendar')
     people, missing, seen = [], [], set()
     me_parts = contacts.tokens(sender_name()) | {mine.split('@')[0]}   # Vin, 黃建國, vinston: the user, whatever the directory calls them
     for name in meeting_people(job):
         parts = contacts.tokens(name)                 # the user when every part of the name is theirs (Vin, 黃建國(Vin); not Kevin Kao)
         address = mine if mine and parts and parts <= me_parts else contacts.address_of(name)
+        if not address:                               # two Erics in the directory, one on the invitation; the whole
+            same = invited.get(' '.join(name.split()).casefold(), set())       # name only: Amy（悠遊卡） is not Amy
+            address = next(iter(same)) if len(same) == 1 else ''
         if address in seen:
             continue                                  # Amy Chen on the invitation and Amy in the minutes: one chip
         if address:
@@ -2867,14 +2870,22 @@ def mail_defaults(job: Job) -> dict | None:
         else:
             missing.append(name)
         people.append({'name': name, 'mail': address})
-    # the AI's own list only where it names the user or someone on that day's calendar
-    to = [a.lower() for a in mail.get('to', []) if a.lower() == mine or a.lower() in known]
+    to = []
     for address in [p['mail'] for p in people if p['mail']] + [mine]:
         if address and address not in to:
             to.append(address)
+    return {'to': to, 'people': people, 'missing': missing}
+
+
+def mail_defaults(job: Job) -> dict | None:
+    """What the mail sheet opens with: the recipients (mail_people), and a body with the meeting's purpose and
+    highlights (mail_body)."""
+    mail = job.result.get('mail')
+    if not isinstance(mail, dict):
+        return None
     body, fresh = mail_body(job)
-    return {'to': to, 'people': people, 'missing': missing, 'subject': mail.get('subject', ''), 'body': body,
-            'summary_fresh': fresh, 'from': f'{sender_name()} <{owner()}>' if sender_name() else owner()}
+    return {**mail_people(job), 'subject': mail.get('subject', ''), 'body': body, 'summary_fresh': fresh,
+            'from': f'{sender_name()} <{owner()}>' if sender_name() else owner()}
 
 
 # the mail says what the meeting was for and what came out of it, taken from the minutes (Vin 2026-10-20); who does
@@ -3112,6 +3123,12 @@ def cmd_mail_summary(job: Job):
             keep_summary(job, {**read_json(job.dir / SUMMARY_FILE), 'minutes': minutes_key(md), 'block': block})
             body, fresh = mail_body(job, block)
     out({'body': body, 'summary': summary_text(body), 'summary_fresh': fresh})
+
+
+def cmd_recipients(job: Job):
+    """The mail's recipients as the meeting's people are now: asked each time the mail sheet opens and by its 重新整理
+    (Vin 2026-12-24: someone taken off under 人員 was still a recipient until the meeting was opened again)."""
+    out(mail_people(job, directory=False))
 
 
 def cmd_suggest(job: Job, query: str):
@@ -3357,6 +3374,8 @@ def main():
     rest = argv[2:]
     if cmd == 'suggest':                             # only reads the contacts: answers while the AI works on the meeting
         return cmd_suggest(job, ' '.join(rest))
+    if cmd == 'recipients':                          # only reads who was there
+        return cmd_recipients(job)
     if cmd == 'mail_summary':                        # only reads the minutes: saving them goes on while the AI writes
         return cmd_mail_summary(job)
     if cmd == 'redraw_charts':                       # asks the AI first; waits for the meeting's turn only for the Doc

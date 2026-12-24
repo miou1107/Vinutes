@@ -2681,20 +2681,59 @@ function withLink(body, url) {
 }
 
 // The recipients open as the meeting's people, each with the address Vinutes found (the calendar invitation, the
-// company directory, a mail sent before); one without an address is a dashed chip. Typing offers people to pick
-// (prototypes/mail-recipients.html, Vin 2026-10-20).
+// company directory, a mail sent before). Typing offers people to pick (prototypes/mail-recipients.html, Vin
+// 2026-10-20). Four names to a row, the ones without an address on a line of their own (prototypes/mail-tidy.html,
+// Vin 2026-12-24).
+function rcptsOf(mail) {
+  const rcpts = (mail.people || []).map((p) => ({ name: p.name, mail: p.mail || '' }));
+  for (const a of mail.to || []) if (!rcpts.some((r) => r.mail === a)) rcpts.push({ name: a, mail: a });
+  return rcpts;
+}
+
 function openMail() {
   const m = S.d.mail;
-  const rcpts = (m.people || []).map((p) => ({ name: p.name, mail: p.mail || '' }));
-  for (const a of m.to || []) if (!rcpts.some((r) => r.mail === a)) rcpts.push({ name: a, mail: a });
+  const rcpts = rcptsOf(m);
   // the sheet opens on the Doc link: a text a Word or PDF preview kept gets its link back
   const body = S.d.doc_url && !DOC_URL.test(m.body) ? withLink(m.body, S.d.doc_url) : m.body;
   S.mail = { rcpts, subject: m.subject, body, linkBody: body, fmt: 'gdoc', info: '', sending: false, err: '',
-             files: S.d.attach_files || 0, typed: '', sugg: [], at: 0, seq: 0 };
+             files: S.d.attach_files || 0, typed: '', sugg: [], at: 0, seq: 0,
+             ask: '', showLost: false, loading: false, queued: false };
   S.sheet = 'mail';
   placeDoc();
   renderMail();
   mailSummary();
+  loadRcpts();
+}
+
+// The recipients as the meeting's people are now: someone taken off or added under 人員 since the meeting was opened
+// is off or on the list too. Asked each time the sheet opens, and by 重新整理. Whoever is added while it asks stays;
+// 寄出 waits for the answer.
+async function loadRcpts(byHand = false) {
+  const m = S.mail;
+  const id = S.sel;
+  const before = new Set(m.rcpts);
+  m.loading = true;
+  renderRcpts(); showMailNote();
+  let r = null;
+  let err = '';
+  try {
+    await flush();
+    // a change under 人員 still on its way, or a voice named while the AI rewrites the minutes, which goes in after it
+    while (S.mail === m && S.sheet === 'mail' && S.sel === id && (S.peopleBusy || peopleQueued(id))) {
+      if (!m.queued && peopleQueued(id)) { m.queued = true; showMailNote(); }
+      await new Promise((ok) => setTimeout(ok, 50));
+    }
+    r = await call('recipients', { id });
+  } catch (e) { err = e.message; }                  // the list the sheet opened with stays
+  m.loading = false; m.queued = false;
+  if (S.sel === id && S.d && S.d.mail && r && r.people) Object.assign(S.d.mail, { people: r.people, to: r.to });
+  if (S.sheet !== 'mail' || S.mail !== m || S.sel !== id) return;
+  if (r && r.people) {
+    const added = m.rcpts.filter((x) => !before.has(x));
+    m.rcpts = rcptsOf(r);
+    for (const x of added) if (!m.rcpts.some((y) => y.mail === x.mail)) m.rcpts.push(x);
+  } else if (byHand) m.err = err;
+  renderRcpts(); showMailNote();
 }
 
 // The mail's 會議目的 and 重點 for the minutes as they are now, edits still being saved included: when the minutes
@@ -2740,7 +2779,7 @@ function summaryOf(text) {
 }
 
 function mailNote(m) {
-  return say(m.err) || (m.wait ? t('summary_wait') : '') || (t(m.fmt === 'gdoc' ? 'note_gdoc' : 'note_file')
+  return say(m.err) || (m.queued ? t('rcpt_wait', aiName()) : '') || (m.wait ? t('summary_wait') : '') || (t(m.fmt === 'gdoc' ? 'note_gdoc' : 'note_file')
     + (m.files ? t('note_files', m.files) : ''));
 }
 
@@ -2749,8 +2788,10 @@ function showMailNote() {
   const note = $('#sheet .note');
   if (note) { note.textContent = mailNote(m); note.classList.toggle('err', !!m.err); }
   const send = $('#mailSend');
-  if (send) send.disabled = !!(m.sending || m.asking);
+  if (send) send.disabled = mailWaits(m);
 }
+
+const mailWaits = (m) => !!(m.sending || m.asking || m.loading);
 
 const mailTo = () => S.mail.rcpts.filter((r) => r.mail).map((r) => r.mail);
 
@@ -2761,40 +2802,45 @@ function renderMail() {
     <h3>${esc(t('send_mail'))}</h3>
     <div class="grid">
       <span class="k">${esc(t('mail_from'))}</span><span>${esc(d.mail.from)}</span>
-      <span class="k" style="align-self:start;padding-top:6px">${esc(t('mail_to'))}</span>
-      <div class="field tokens" id="tokens">${m.rcpts.map((r, i) => `<span class="token${r.mail ? '' : ' missing'}"${r.mail ? '' : ` data-fill="${esc(r.name)}" title="${esc(t('add_rcpt'))}"`}><span>${esc(r.name)}</span>${r.mail && r.mail !== r.name ? `<small>${esc(r.mail)}</small>` : ''}${r.mail ? '' : `<small>${esc(t('rcpt_no_mail'))}</small>`}
-        <button data-i="${i}" aria-label="${esc(t('remove_rcpt'))}">${ICON.xs}</button></span>`).join('')}
-        <input id="addTo" autocomplete="off" aria-label="${esc(t('add_rcpt'))}" placeholder="${esc(t('add_rcpt'))}" value="${esc(m.typed)}">
-        ${rcptMenuHTML()}</div>
+      <span class="k" style="align-self:start">${esc(t('mail_to'))}</span>
+      <div><div class="rbar"><b id="rcptCount"></b><button class="plink" id="rcptRefresh">${esc(t('rcpt_refresh'))}</button>
+          <button class="plink" id="rcptClear">${esc(t('rcpt_clear'))}</button></div>
+        <div class="field tokens" id="tokens"><div class="rlist" id="rcptList"></div>
+          <div class="radd"><input id="addTo" autocomplete="off" aria-label="${esc(t('add_rcpt'))}" placeholder="${esc(t('add_rcpt'))}" value="${esc(m.typed)}"></div>
+          ${rcptMenuHTML()}</div>
+        <div class="rlost" id="rcptLost"></div></div>
       <label class="k" for="subj">${esc(t('mail_subject'))}</label><input class="field" id="subj" value="${esc(m.subject)}">
       <span class="k">${esc(t('mail_attachment'))}</span>
       <div style="display:flex;align-items:center;gap:10px"><div class="seg" role="radiogroup" aria-label="${esc(t('mail_attachment'))}">
         ${FORMATS.map((k) => `<button role="radio" aria-checked="${m.fmt === k}" class="${m.fmt === k ? 'on' : ''}" data-f="${k}">${esc(t(`fmt_${k}`))}</button>`).join('')}</div>
-        <span style="font-size:12px;color:var(--muted)">${esc(say(m.info))}</span></div>
+        <span id="fmtInfo" style="font-size:12px;color:var(--muted)">${esc(say(m.info))}</span></div>
     </div>
     <textarea id="body" aria-label="${esc(t('mail_body'))}">${esc(m.body)}</textarea>
     <div style="display:flex;align-items:center;gap:10px">
       <span class="note${m.err ? ' err' : ''}">${esc(mailNote(m))}</span>
       <button class="btn ghost" id="mailCancel"${m.sending ? ' disabled' : ''}>${esc(t('cancel'))}</button>
-      <button class="btn primary" id="mailSend"${m.sending || m.asking ? ' disabled' : ''}>${esc(t(m.sending ? 'sending' : 'send_mail_btn'))}</button></div>
-  </div></div>`;
+      <button class="btn primary" id="mailSend"${mailWaits(m) ? ' disabled' : ''}>${esc(t(m.sending ? 'sending' : 'send_mail_btn'))}</button></div>
+  </div></div>${rcptAskHTML()}`;
+  renderRcpts();
+  wireRcptAsk();
   const keep = () => { m.subject = $('#subj').value; m.body = $('#body').value; };
-  const again = () => { keep(); renderMail(); const i = $('#addTo'); i.focus(); i.setSelectionRange(i.value.length, i.value.length); };
-  $('#tokens').querySelectorAll('.token button').forEach((b) => b.addEventListener('click', () => { keep(); m.rcpts.splice(Number(b.dataset.i), 1); renderMail(); }));
-  $('#tokens').querySelectorAll('.token[data-fill]').forEach((c) => c.addEventListener('click', (e) => {   // no address: type one for this name
-    if (e.target.closest('button')) return;
-    m.rcpts.splice(m.rcpts.findIndex((r) => r.name === c.dataset.fill && !r.mail), 1);
-    m.typed = c.dataset.fill; m.filling = c.dataset.fill; m.sugg = []; again(); suggestRcpts();   // keep this name on the pick, so it is remembered
-  }));
   const add = $('#addTo');
-  const addTokens = () => {
-    const parts = add.value.split(/[,，、;\s]+/).map((t) => t.trim().toLowerCase()).filter((t) => /^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(t));
-    if (!parts.length) return false;
-    for (const a of parts) if (!m.rcpts.some((r) => r.mail === a)) m.rcpts.push({ name: a, mail: a });
-    m.typed = ''; m.sugg = []; m.filling = '';
-    again();
-    return true;
+  $('#rcptRefresh').addEventListener('click', () => askRcpts('refresh'));
+  $('#rcptClear').addEventListener('click', () => askRcpts('clear'));
+  const removed = (e) => {
+    const b = e.target.closest('.token button');
+    if (b && !m.sending && !m.loading) { m.rcpts.splice(Number(b.dataset.i), 1); renderRcpts(); }
+    return !!b;
   };
+  $('#rcptList').addEventListener('click', removed);
+  $('#rcptLost').addEventListener('click', (e) => {
+    if (e.target.closest('#rcptMore')) { m.showLost = !m.showLost; renderRcpts(); return; }
+    const c = e.target.closest('.token');
+    if (removed(e) || !c || m.sending || m.loading) return;
+    const [{ name }] = m.rcpts.splice(Number(c.dataset.i), 1);        // no address: type one for this name
+    m.typed = name; m.filling = name; m.sugg = [];                    // keep this name on the pick, so it is remembered
+    renderRcpts(); typeRcpt(); suggestRcpts();
+  });
   // while an input method is composing (注音, 拼音) nothing is asked and nothing is redrawn: the menu comes after the word
   add.addEventListener('input', (e) => {
     m.typed = add.value; m.at = 0;
@@ -2809,10 +2855,13 @@ function renderMail() {
     if (inputMethod(e)) return;
     if (e.key === 'ArrowDown' && m.sugg.length) { e.preventDefault(); m.at = (m.at + 1) % m.sugg.length; renderRcptMenu(); }
     else if (e.key === 'ArrowUp' && m.sugg.length) { e.preventDefault(); m.at = (m.at + m.sugg.length - 1) % m.sugg.length; renderRcptMenu(); }
-    else if (e.key === 'Enter' || e.key === ',') { e.preventDefault(); if (m.sugg.length) pickRcpt(m.at); else addTokens(); }
+    else if (e.key === 'Enter' || e.key === ',') { e.preventDefault(); if (m.sugg.length) pickRcpt(m.at); else if (takeTyped()) add.focus(); }
     else if (e.key === 'Escape' && m.sugg.length) { e.stopPropagation(); m.seq++; m.sugg = []; renderRcptMenu(); }
   });
-  add.addEventListener('blur', () => { if (add.value.trim() && !m.sugg.length) addTokens(); });
+  // after the click that took the focus away has landed: the list must not move under the pointer
+  add.addEventListener('blur', () => setTimeout(() => {
+    if (S.mail === m && S.sheet === 'mail' && $('#addTo') === add && document.activeElement !== add && !m.sugg.length) takeTyped();
+  }, 250));
   wireRcptMenu();
   $('#subj').addEventListener('input', keep);
   $('#body').addEventListener('input', keep);
@@ -2829,8 +2878,10 @@ function renderMail() {
     const fmt = m.fmt;
     try {
       const r = await call('mailPrepare', { id: S.sel, to: mailTo(), subject: m.subject, body: m.body, format: fmt });
-      if (m.fmt === fmt) { m.info = `${r.attachment}　${r.attachment_kb} KB`; renderMail(); }
-    } catch (e) { if (m.fmt === fmt) { m.info = ''; m.err = e.message; renderMail(); } }
+      if (m.fmt === fmt) m.info = `${r.attachment}　${r.attachment_kb} KB`;
+    } catch (e) { if (m.fmt === fmt) { m.info = ''; m.err = e.message; } }
+    // only these two lines: the sheet may be closed by now, or someone typing in it
+    if (S.mail === m && S.sheet === 'mail' && $('#fmtInfo')) { $('#fmtInfo').textContent = say(m.info); showMailNote(); }
   }));
   $('#mailCancel').addEventListener('click', () => { if (!m.sending) closeSheet(); });
   $('#mailSend').addEventListener('click', sendMail);
@@ -2877,12 +2928,87 @@ function wireRcptMenu() {
   box.querySelectorAll('.aci').forEach((el) => el.addEventListener('mousedown', (e) => { e.preventDefault(); pickRcpt(Number(el.dataset.i)); }));
 }
 
-function renderMailKeepingFocus() {
+// 王小明(Ming) and 郭子維(Will(Willy)) read 王小明 Ming and 郭子維 Will; the whole name and the address show on hover
+function shortName(name) {
+  const m = /^([^(（]+?)\s*[(（](.+)[)）]$/.exec(name);
+  return m ? [m[1], m[2].replace(/[(（].*$/, '').trim() || m[2]] : [name, ''];
+}
+
+function rcptHTML(r, i) {
+  const [name, alias] = shortName(r.name);
+  const full = r.mail === r.name ? r.mail : `${r.name}　${r.mail || t('rcpt_no_mail')}`;
+  return `<div class="token" data-i="${i}" title="${esc(full)}"><span>${esc(name)}${alias ? `<small>${esc(alias)}</small>` : ''}</span><button data-i="${i}" aria-label="${esc(t('remove_rcpt'))}">${ICON.xs}</button></div>`;
+}
+
+// Only the people are drawn again, never the box being typed in or the mail's text. toEnd: someone was just added.
+function renderRcpts(toEnd = false) {
   const m = S.mail;
-  const focused = document.activeElement && document.activeElement.id === 'addTo';
-  m.subject = $('#subj').value; m.body = $('#body').value;
-  renderMail();
-  if (focused) { const i = $('#addTo'); i.focus(); i.setSelectionRange(i.value.length, i.value.length); }
+  const list = $('#rcptList');
+  if (!list) return;
+  const row = (has) => m.rcpts.map((r, i) => (!!r.mail === has ? rcptHTML(r, i) : '')).join('');
+  const lost = m.rcpts.filter((r) => !r.mail).length;
+  const at = list.scrollTop;
+  list.innerHTML = row(true);
+  list.scrollTop = toEnd ? list.scrollHeight : at;
+  list.classList.toggle('waiting', m.loading);
+  $('#rcptCount').textContent = t('rcpt_count', mailTo().length);
+  $('#rcptClear').classList.toggle('hidden', !m.rcpts.length);
+  $('#rcptClear').disabled = $('#rcptRefresh').disabled = m.sending || m.loading;
+  $('#rcptLost').innerHTML = lost ? `${esc(t('rcpt_lost', lost))}<button class="plink" id="rcptMore">${esc(t(m.showLost ? 'rcpt_hide' : 'rcpt_show'))}</button>${m.showLost ? `<div class="rlist${m.loading ? ' waiting' : ''}">${row(false)}</div>` : ''}` : '';
+}
+
+// the addresses typed in the box join the list; true when there was one
+function takeTyped() {
+  const m = S.mail;
+  const add = $('#addTo');
+  const found = add.value.split(/[,，、;\s]+/).map((x) => x.trim().toLowerCase()).filter((x) => /^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(x));
+  if (!found.length) return false;
+  for (const a of found) if (!m.rcpts.some((r) => r.mail === a)) m.rcpts.push({ name: a, mail: a });
+  m.typed = ''; m.sugg = []; m.filling = ''; add.value = '';
+  renderRcpts(true); renderRcptMenu();
+  return true;
+}
+
+function typeRcpt() {
+  const i = $('#addTo');
+  i.value = S.mail.typed;
+  i.focus();
+  i.setSelectionRange(i.value.length, i.value.length);
+}
+
+// 重新整理 and 全部移除 change the list only after a yes (Vin 2026-12-24)
+function askRcpts(what) { S.mail.ask = what; drawRcptAsk(); }
+
+function rcptAskHTML() {
+  const { ask } = S.mail;
+  if (!ask) return '';
+  const title = esc(t(`rcpt_${ask}_title`));
+  return `<div class="veil" id="rcptAsk"><div class="sheet confirm" role="alertdialog" aria-label="${title}">
+    <h3>${title}</h3>${ask === 'refresh' ? `<p class="dwarn">${esc(t('rcpt_refresh_warn'))}</p>` : ''}
+    <div class="dfoot"><button class="btn ghost" id="rcptNo">${esc(t('cancel'))}</button>
+      <button class="btn ${ask === 'clear' ? 'danger-fill' : 'primary'}" id="rcptYes">${esc(t(ask === 'clear' ? 'remove' : 'rcpt_refresh'))}</button></div>
+  </div></div>`;
+}
+
+function drawRcptAsk() {
+  const old = $('#rcptAsk');
+  if (old) old.remove();
+  $('#sheet').insertAdjacentHTML('beforeend', rcptAskHTML());
+  wireRcptAsk();
+}
+
+function wireRcptAsk() {
+  const m = S.mail;
+  if (!$('#rcptAsk')) return;
+  $('#rcptNo').addEventListener('click', () => askRcpts(''));
+  $('#rcptYes').addEventListener('click', () => {
+    const { ask } = m;
+    askRcpts('');
+    m.err = ''; m.typed = ''; m.filling = ''; m.sugg = []; m.seq++;      // a name half picked goes with the old list
+    $('#addTo').value = ''; renderRcptMenu();
+    if (ask === 'clear') { m.rcpts = []; renderRcpts(); showMailNote(); } else loadRcpts(true);
+  });
+  $('#rcptNo').focus();
 }
 
 function pickRcpt(i) {
@@ -2892,8 +3018,7 @@ function pickRcpt(i) {
   const name = m.filling || p.name;                 // a filled-in name (Eric) stays the chip's, so sending remembers it for that address
   if (!m.rcpts.some((r) => r.mail === p.mail)) m.rcpts.push({ name, mail: p.mail });
   m.typed = ''; m.sugg = []; m.at = 0; m.seq++; m.filling = '';
-  renderMailKeepingFocus();
-  const input = $('#addTo'); if (input) input.focus();
+  renderRcpts(true); renderRcptMenu(); typeRcpt();
 }
 
 // the menu goes when the user clicks somewhere else in the sheet
@@ -2903,7 +3028,8 @@ document.addEventListener('mousedown', (e) => {
 
 async function sendMail() {
   const m = S.mail;
-  if (m.sending || m.asking) return;
+  if (mailWaits(m)) return;
+  takeTyped();
   m.subject = $('#subj').value; m.body = $('#body').value;
   if (!mailTo().length) { m.err = ['need_rcpt']; renderMail(); return; }
   await flush();
@@ -2934,6 +3060,7 @@ document.addEventListener('keydown', (e) => {
   if (e.key === 'Escape' && S.sheet === 'delete' && S.del && S.del.busy) return;
   if (e.key === 'Escape' && S.sheet === 'project' && S.pset && S.pset.busy) return;
   if (e.key === 'Escape' && S.sheet === 'attach' && S.att && S.att.busy) return;
+  if (e.key === 'Escape' && S.sheet === 'mail' && S.mail && S.mail.ask) { askRcpts(''); return; }
   if (e.key === 'Escape' && S.sheet && !(S.mail && S.mail.sending)) { closeSheet(); return; }
   if (e.key === 'Escape' && S.picking) { endPicking(); renderSide(); }
 });

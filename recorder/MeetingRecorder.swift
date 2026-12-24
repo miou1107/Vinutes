@@ -1826,7 +1826,7 @@ final class ManagerWindow: NSObject, NSWindowDelegate, WKNavigationDelegate, WKU
         let needJob: Set<String> = ["open", "learn", "log", "undo", "save", "ask", "quick", "unlearn", "relearn", "reply",
                                      "resolve", "confirm", "retry", "folder", "audio", "mailPrepare", "send", "refresh",
                                      "speaker", "attach", "move", "tags", "people", "moveLearned", "skip", "skipBlank", "correct", "dropVoice", "askMany",
-                                     "suggest", "contacts", "mailSummary"]
+                                     "suggest", "contacts", "mailSummary", "recipients"]
         if needJob.contains(cmd) && !isJob && !(cmd == "audio" && (args["action"] as? String) != "play") {
             return done(false, ["message": tr("err.noJob")])
         }
@@ -2123,6 +2123,9 @@ final class ManagerWindow: NSObject, NSWindowDelegate, WKNavigationDelegate, WKU
         case "mailSummary":
             // the mail's 會議目的 and 重點 for the minutes as they are now (the AI rewrites them once the minutes changed)
             app(["mail_summary", dir.path], done)
+        case "recipients":
+            // the mail's recipients as the meeting's people are now, each time the sheet opens and by its 重新整理
+            app(["recipients", dir.path], done)
         case "suggest":
             // people for the mail sheet's recipient box, from what was typed (contacts.py)
             let q = String((args["q"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines).prefix(60))
@@ -2160,7 +2163,7 @@ final class ManagerWindow: NSObject, NSWindowDelegate, WKNavigationDelegate, WKU
         let body = (args["body"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
         let format = args["format"] as? String ?? "gdoc"
         guard ["gdoc", "word", "pdf"].contains(format) else { return done(false, ["message": tr("err.badFormat")]) }
-        guard !to.isEmpty else { return done(false, ["message": tr("err.noRecipient")]) }
+        guard !send || !to.isEmpty else { return done(false, ["message": tr("err.noRecipient")]) }
         guard !subject.isEmpty, !body.isEmpty else { return done(false, ["message": tr("err.emptyMail")]) }
         do { try body.write(to: dir.appendingPathComponent("信件內文.txt"), atomically: true, encoding: .utf8) } catch {
             return done(false, ["message": tr("err.saveMail")])

@@ -51,7 +51,7 @@
 
 ## v0.4.35 (2026-11-19)
 
-- Fewer duplicates in the 人員 list and fewer 找不到信箱 in the mail sheet. The same colleague written several ways — 林岳穎, Phoebe, 林岳穎(phoebe) — is now kept as one person wherever two spellings point to the same company address, under the fuller spelling. A name is also no longer left without an address because an English nickname it carries happens to fit a second colleague too: 林岳穎(phoebe) finds 林岳穎's address instead of tying with another Phoebe, a bracketed nickname with digits like 陳昱穎(BA0Z) finds the name in front of it, and a name missing its first part like 小 Amiee still finds the one person. A bare first name two people share (two Erics) is still left for you to pick, and that pick — remembered for the bare name — never overrides a clear match on someone's full name. Two spellings of one person already sitting in a list collapse into one as soon as a third is added. Builds on v0.4.33's nickname-in-address matching.
+- Fewer duplicates in the 人員 list and fewer 找不到信箱 in the mail sheet. The same colleague written several ways — 吳雅婷, Lena, 吳雅婷(lena) — is now kept as one person wherever two spellings point to the same company address, under the fuller spelling. A name is also no longer left without an address because an English nickname it carries happens to fit a second colleague too: 吳雅婷(lena) finds 吳雅婷's address instead of tying with another Lena, a bracketed nickname with digits like 陳怡安(QX7Z) finds the name in front of it, and a name missing its first part like 小 Cora still finds the one person. A bare first name two people share (two Hugos) is still left for you to pick, and that pick — remembered for the bare name — never overrides a clear match on someone's full name. Two spellings of one person already sitting in a list collapse into one as soon as a third is added. Builds on v0.4.33's nickname-in-address matching.
 
 ## v0.4.34 (2026-11-11)
 
@@ -59,7 +59,7 @@
 
 ## v0.4.33 (2026-11-10)
 
-- Fewer attendees come up as 找不到信箱 in the mail sheet. Someone the company directory lists by their Chinese name but whom colleagues write to by an English nickname (Pitt, Sophie) is now matched by the nickname in their address, not only by the display name; a clear match by name is never upset by an address that merely starts the same way. When one nickname fits two people's addresses (two Erics), it is still left for you to pick in the recipient box, and the one you fill in and send to is remembered with that name, so next time the name resolves to it on its own.
+- Fewer attendees come up as 找不到信箱 in the mail sheet. Someone the company directory lists by their Chinese name but whom colleagues write to by an English nickname (Dean, Rosa) is now matched by the nickname in their address, not only by the display name; a clear match by name is never upset by an address that merely starts the same way. When one nickname fits two people's addresses (two Hugos), it is still left for you to pick in the recipient box, and the one you fill in and send to is remembered with that name, so next time the name resolves to it on its own.
 - The next meeting of a project starts with the people its last mail went to. A room booking or an ambient recording invites nobody through the calendar, so until now the recipient list was often the wrong people; the recipients you corrected and sent to are kept with the project, and the next meeting of that project begins its 人員 from them.
 ## v0.4.32 (2026-10-30)
 

@@ -71,7 +71,7 @@ def add_name(names: list[str], name: str) -> list[str]:
     name = one_line(name, LIMITS['name'])
     if not name:
         return names
-    address = _address_of(name)                        # the same person written two ways (林岳穎 and Phoebe) is one
+    address = _address_of(name)                        # the same person written two ways (吳雅婷 and Lena) is one
 
     def same_person(other: str) -> bool:
         if same_name(other, name):
@@ -81,7 +81,7 @@ def add_name(names: list[str], name: str) -> list[str]:
     here = [n for n in names if same_person(n)]
     if not here:
         return names + [name]
-    best = max(here + [name], key=lambda s: len(name_keys(s)))   # the fuller spelling (林岳穎(phoebe) over Phoebe)
+    best = max(here + [name], key=lambda s: len(name_keys(s)))   # the fuller spelling (吳雅婷(lena) over Lena)
     out, placed = [], False
     for n in names:                                    # one entry for this person, where the first spelling was; no straggler
         if same_person(n):

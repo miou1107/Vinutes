@@ -2951,7 +2951,7 @@ function pickRcpt(i) {
   const m = S.mail;
   const p = m.sugg[i];
   if (!p) return;
-  const name = m.filling || p.name;                 // a filled-in name (Eric) stays the chip's, so sending remembers it for that address
+  const name = m.filling || p.name;                 // a filled-in name (Hugo) stays the chip's, so sending remembers it for that address
   if (!m.rcpts.some((r) => r.mail === p.mail)) m.rcpts.push({ name, mail: p.mail });
   m.typed = ''; m.sugg = []; m.at = 0; m.seq++; m.filling = '';
   renderRcpts(true); renderRcptMenu(); typeRcpt();

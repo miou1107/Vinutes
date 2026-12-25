@@ -2971,7 +2971,7 @@ class Contacts(unittest.TestCase):
         self.assertEqual(self.c.address_of('Amy'), 'amy@example.com')
         self.assertEqual(self.c.address_of('陳小姐（台灣 PASS）'), '')
         self.c.learn('evan.lee@example.com', 'Evan Lee', 'calendar')
-        self.assertEqual(self.c.address_of('Evan'), '')                        # two Erics: the user picks
+        self.assertEqual(self.c.address_of('Evan'), '')                        # two Evans: the user picks
 
     def test_typing_offers_people_by_name_or_address_and_not_those_already_added(self):
         self.assertEqual([p['mail'] for p in self.c.suggest('ph')], ['phyllis@example.com'])
@@ -2993,17 +2993,17 @@ class Contacts(unittest.TestCase):
 
     def test_an_english_nickname_only_in_the_address_finds_a_chinese_named_contact(self):
         # the directory shows these people by their Chinese name; the English nickname is only in the address
-        self.c.learn('pitt@example.com', '趙致緯', 'directory')
-        self.c.learn('sophiehuang@example.com', '黃頌婷', 'directory')
-        self.assertEqual(self.c.address_of('Pitt'), 'pitt@example.com')          # pitt@ -> pitt
-        self.assertEqual(self.c.address_of('Sophie'), 'sophiehuang@example.com')  # sophiehuang@ starts with sophie
+        self.c.learn('dean@example.com', '趙文傑', 'directory')
+        self.c.learn('rosahuang@example.com', '黃淑芬', 'directory')
+        self.assertEqual(self.c.address_of('Dean'), 'dean@example.com')          # dean@ -> dean
+        self.assertEqual(self.c.address_of('Rosa'), 'rosahuang@example.com')  # rosahuang@ starts with rosa
 
     def test_a_nickname_two_people_share_is_left_until_the_user_picks_one_and_then_remembered(self):
-        self.c.learn('ericzhuang@example.com', '莊宗庭', 'directory')
-        self.c.learn('erichsu@example.com', '許恩碩', 'directory')
-        self.assertEqual(self.c.address_of('Eric'), '')                          # two Erics: not guessed
-        self.c.learn_alias('Eric', 'erichsu@example.com')                        # the user picked one, once
-        self.assertEqual(self.c.address_of('Eric'), 'erichsu@example.com')       # and it is remembered
+        self.c.learn('hugozhuang@example.com', '莊志豪', 'directory')
+        self.c.learn('hugohsu@example.com', '許俊宏', 'directory')
+        self.assertEqual(self.c.address_of('Hugo'), '')                          # two Hugos: not guessed
+        self.c.learn_alias('Hugo', 'hugohsu@example.com')                        # the user picked one, once
+        self.assertEqual(self.c.address_of('Hugo'), 'hugohsu@example.com')       # and it is remembered
 
     def test_a_learned_alias_wins_over_a_name_match(self):
         self.c.learn_alias('Evan', 'chen@partner.example.com')                   # on purpose, not 許志明 Evan
@@ -3024,29 +3024,29 @@ class Contacts(unittest.TestCase):
         self.assertEqual(self.c._aliases(), {})                                  # nothing learned
 
     def test_a_real_name_is_not_dragged_into_a_tie_by_a_shared_english_nickname(self):
-        self.c.learn('phoebelin@example.com', '林岳穎', 'directory')              # the directory shows her Chinese name
-        self.c.learn('phoebecheng@example.com', 'Phoebe Cheng', 'directory')     # a second Phoebe
-        self.assertEqual(self.c.address_of('林岳穎(phoebe)'), 'phoebelin@example.com')  # the name wins, the nickname does not tie it
-        self.assertEqual(self.c.address_of('林岳穎'), 'phoebelin@example.com')
-        self.assertEqual(self.c.address_of('Phoebe'), 'phoebecheng@example.com')  # the one whose name holds "Phoebe"
-        self.c.learn_alias('Phoebe', 'phoebelin@example.com')                     # until the user picks the other one
-        self.assertEqual(self.c.address_of('Phoebe'), 'phoebelin@example.com')
+        self.c.learn('lenawu@example.com', '吳雅婷', 'directory')              # the directory shows her Chinese name
+        self.c.learn('lenacheng@example.com', 'Lena Cheng', 'directory')     # a second Lena
+        self.assertEqual(self.c.address_of('吳雅婷(lena)'), 'lenawu@example.com')  # the name wins, the nickname does not tie it
+        self.assertEqual(self.c.address_of('吳雅婷'), 'lenawu@example.com')
+        self.assertEqual(self.c.address_of('Lena'), 'lenacheng@example.com')  # the one whose name holds "Lena"
+        self.c.learn_alias('Lena', 'lenawu@example.com')                     # until the user picks the other one
+        self.assertEqual(self.c.address_of('Lena'), 'lenawu@example.com')
 
     def test_a_bracket_nickname_with_digits_still_finds_the_real_name(self):
-        self.c.learn('jessiechen@example.com', '陳昱穎', 'directory')
-        self.assertEqual(self.c.address_of('陳昱穎(BA0Z)'), 'jessiechen@example.com')
+        self.c.learn('verachen@example.com', '陳怡安', 'directory')
+        self.assertEqual(self.c.address_of('陳怡安(QX7Z)'), 'verachen@example.com')
 
     def test_a_dropped_first_part_of_a_name_still_finds_the_one_person(self):
-        self.c.learn('amieekuo@example.com', 'Amiee Kuo', 'directory')
-        self.assertEqual(self.c.address_of('小 Amiee'), 'amieekuo@example.com')
+        self.c.learn('corakuo@example.com', 'Cora Kuo', 'directory')
+        self.assertEqual(self.c.address_of('小 Cora'), 'corakuo@example.com')
 
     def test_a_bare_nickname_alias_does_not_hijack_a_precise_name(self):
-        self.c.learn('phoebelin@example.com', '林岳穎', 'directory')
-        self.c.learn('phoebecheng@example.com', '成玟儀', 'directory')            # her name holds no "phoebe"
-        self.c.learn_alias('Phoebe', 'phoebecheng@example.com')                   # the user's pick for the bare nickname
-        self.assertEqual(self.c.address_of('林岳穎(phoebe)'), 'phoebelin@example.com')  # the real name wins over the alias
-        self.assertEqual(self.c.address_of('成玟儀(phoebe)'), 'phoebecheng@example.com')
-        self.assertEqual(self.c.address_of('Phoebe'), 'phoebecheng@example.com')  # the bare pick still stands
+        self.c.learn('lenawu@example.com', '吳雅婷', 'directory')
+        self.c.learn('lenacheng@example.com', '鄭家宜', 'directory')            # her name holds no "lena"
+        self.c.learn_alias('Lena', 'lenacheng@example.com')                   # the user's pick for the bare nickname
+        self.assertEqual(self.c.address_of('吳雅婷(lena)'), 'lenawu@example.com')  # the real name wins over the alias
+        self.assertEqual(self.c.address_of('鄭家宜(lena)'), 'lenacheng@example.com')
+        self.assertEqual(self.c.address_of('Lena'), 'lenacheng@example.com')  # the bare pick still stands
 
 
 class MergePeopleByEmail(unittest.TestCase):
@@ -3058,25 +3058,25 @@ class MergePeopleByEmail(unittest.TestCase):
         import briefs
         self.c, self.b = contacts, briefs
         contacts.CONTACTS.unlink(missing_ok=True)
-        contacts.learn('phoebelin@example.com', '林岳穎', 'directory')
+        contacts.learn('lenawu@example.com', '吳雅婷', 'directory')
 
     def tearDown(self):
         self.c.CONTACTS.unlink(missing_ok=True)
 
     def test_same_address_different_spellings_collapse_to_the_fuller_name(self):
-        self.c.learn_alias('phoebe', 'phoebelin@example.com')                    # the user's pick for the bare nickname
-        self.assertEqual(self.b.add_name(['林岳穎'], 'Phoebe'), ['林岳穎'])       # merged; the fuller spelling stays
-        self.assertEqual(self.b.add_name(['Phoebe'], '林岳穎(phoebe)'), ['林岳穎(phoebe)'])  # the one with more keys wins
+        self.c.learn_alias('lena', 'lenawu@example.com')                    # the user's pick for the bare nickname
+        self.assertEqual(self.b.add_name(['吳雅婷'], 'Lena'), ['吳雅婷'])       # merged; the fuller spelling stays
+        self.assertEqual(self.b.add_name(['Lena'], '吳雅婷(lena)'), ['吳雅婷(lena)'])  # the one with more keys wins
 
     def test_unresolved_or_different_people_are_not_merged(self):
         self.assertEqual(self.b.add_name(['Unknown A'], 'Unknown B'), ['Unknown A', 'Unknown B'])
         self.c.learn('other@example.com', '王大明', 'directory')
-        self.assertEqual(self.b.add_name(['林岳穎'], '王大明'), ['林岳穎', '王大明'])
+        self.assertEqual(self.b.add_name(['吳雅婷'], '王大明'), ['吳雅婷', '王大明'])
 
     def test_a_duplicate_already_in_the_list_is_collapsed_when_a_third_spelling_is_added(self):
-        self.c.learn_alias('phoebe', 'phoebelin@example.com')
-        start = ['Phoebe', '林岳穎']                                             # two spellings of one person, e.g. added offline
-        self.assertEqual(self.b.add_name(start, '林岳穎(phoebe)'), ['林岳穎(phoebe)'])  # all collapse to one, the fuller
+        self.c.learn_alias('lena', 'lenawu@example.com')
+        start = ['Lena', '吳雅婷']                                             # two spellings of one person, e.g. added offline
+        self.assertEqual(self.b.add_name(start, '吳雅婷(lena)'), ['吳雅婷(lena)'])  # all collapse to one, the fuller
 
 
 MINUTES_WITH_PURPOSE = MINUTES.replace('## 二、討論摘要', '## 二、會議目的\n\n確認 10 月社群活動的預算與 KOL 名單，作為下週對外報價的依據。\n\n## 三、討論摘要')
@@ -3131,7 +3131,7 @@ class MailDefaults(Flows):
         mail = minutes_app.mail_defaults(self.job())
         self.assertEqual([p['name'] for p in mail['people']], ['Amy Chen', '黃建國 Vin', 'Kai', '陳小姐', 'Evan'])
         self.assertEqual(mail['people'][3], {'name': '陳小姐', 'mail': ''})
-        self.assertEqual(mail['missing'], ['陳小姐', 'Evan'])                 # two Erics: the user picks one
+        self.assertEqual(mail['missing'], ['陳小姐', 'Evan'])                 # two Evans: the user picks one
         self.assertNotIn('', mail['to'])
 
     def test_the_recipients_follow_the_people_changed_after_the_meeting_was_opened(self):
@@ -3163,14 +3163,14 @@ class MailDefaults(Flows):
         self.assertEqual(self.outs[-1]['to'], ['amy@example.com', 'vinston@example.com'])
 
     def test_an_invited_person_two_contacts_could_be_gets_the_invitations_address(self):
-        self.c.learn('eric.one@example.com', 'Eric', 'directory')
+        self.c.learn('hugo.one@example.com', 'Hugo', 'directory')
         (self.job_dir / '行事曆.json').write_text(json.dumps({
-            'title': '週會', 'guests': [{'name': 'Eric', 'email': 'eric.two@example.com'}],
+            'title': '週會', 'guests': [{'name': 'Hugo', 'email': 'hugo.two@example.com'}],
             'host': '', 'departments': [], 'participants': []}, ensure_ascii=False), encoding='utf-8')
         self.md_path.write_text(MINUTES, encoding='utf-8')
         mail = minutes_app.mail_defaults(self.job())
-        self.assertEqual(self.c.address_of('Eric'), '')
-        self.assertIn({'name': 'Eric', 'mail': 'eric.two@example.com'}, mail['people'])
+        self.assertEqual(self.c.address_of('Hugo'), '')
+        self.assertIn({'name': 'Hugo', 'mail': 'hugo.two@example.com'}, mail['people'])
 
     def test_a_name_that_says_which_person_is_not_given_the_invited_namesake(self):
         (self.job_dir / '行事曆.json').write_text(json.dumps({
@@ -3187,11 +3187,11 @@ class MailDefaults(Flows):
         self.assertEqual(asked, [])
 
     def test_sending_remembers_a_corrected_name_to_its_address(self):
-        self.c.learn('ericzhuang@example.com', '莊宗庭', 'directory')
-        self.c.learn('erichsu@example.com', '許恩碩', 'directory')
-        self.assertEqual(self.c.address_of('Eric'), '')                       # two Erics, so Eric was missing
-        minutes_app.cmd_contacts(self.job(), json.dumps([{'name': 'Eric', 'mail': 'erichsu@example.com'}]))
-        self.assertEqual(self.c.address_of('Eric'), 'erichsu@example.com')    # the user's pick is remembered
+        self.c.learn('hugozhuang@example.com', '莊志豪', 'directory')
+        self.c.learn('hugohsu@example.com', '許俊宏', 'directory')
+        self.assertEqual(self.c.address_of('Hugo'), '')                       # two Hugos, so Hugo was missing
+        minutes_app.cmd_contacts(self.job(), json.dumps([{'name': 'Hugo', 'mail': 'hugohsu@example.com'}]))
+        self.assertEqual(self.c.address_of('Hugo'), 'hugohsu@example.com')    # the user's pick is remembered
 
     def test_sending_does_not_relearn_an_alias_for_a_name_that_already_resolves(self):
         minutes_app.cmd_contacts(self.job(), json.dumps([{'name': '李國豪 Kai', 'mail': 'kai@example.com'}]))
@@ -3738,7 +3738,7 @@ class People(unittest.TestCase):
     def test_the_attendees_line_without_blanks(self):
         self.assertEqual(minutes_app.attendees('* 主持人：Vin\n* 與會人員：Vin、Mia、雅婷\n'), ['Vin', 'Mia', '雅婷'])
         self.assertEqual(minutes_app.attendees('* 與會人員：Vin、[請補姓名]'), ['Vin'])
-        self.assertEqual(minutes_app.attendees('* Attendees: Jessie Chen, Ming Wang'), ['Jessie Chen', 'Ming Wang'])
+        self.assertEqual(minutes_app.attendees('* Attendees: Vera Chen, Ming Wang'), ['Vera Chen', 'Ming Wang'])
         self.assertEqual(minutes_app.attendees('沒有這一行'), [])
 
 

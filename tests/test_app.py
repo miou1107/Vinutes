@@ -2971,7 +2971,7 @@ class Contacts(unittest.TestCase):
         self.assertEqual(self.c.address_of('Amy'), 'amy@example.com')
         self.assertEqual(self.c.address_of('陳小姐（台灣 PASS）'), '')
         self.c.learn('evan.lee@example.com', 'Evan Lee', 'calendar')
-        self.assertEqual(self.c.address_of('Evan'), '')                        # two Erics: the user picks
+        self.assertEqual(self.c.address_of('Evan'), '')                        # two Evans: the user picks
 
     def test_typing_offers_people_by_name_or_address_and_not_those_already_added(self):
         self.assertEqual([p['mail'] for p in self.c.suggest('ph')], ['phyllis@example.com'])
@@ -3001,7 +3001,7 @@ class Contacts(unittest.TestCase):
     def test_a_nickname_two_people_share_is_left_until_the_user_picks_one_and_then_remembered(self):
         self.c.learn('hugozhuang@example.com', '莊志豪', 'directory')
         self.c.learn('hugohsu@example.com', '許俊宏', 'directory')
-        self.assertEqual(self.c.address_of('Hugo'), '')                          # two Erics: not guessed
+        self.assertEqual(self.c.address_of('Hugo'), '')                          # two Hugos: not guessed
         self.c.learn_alias('Hugo', 'hugohsu@example.com')                        # the user picked one, once
         self.assertEqual(self.c.address_of('Hugo'), 'hugohsu@example.com')       # and it is remembered
 
@@ -3131,7 +3131,7 @@ class MailDefaults(Flows):
         mail = minutes_app.mail_defaults(self.job())
         self.assertEqual([p['name'] for p in mail['people']], ['Amy Chen', '黃建國 Vin', 'Kai', '陳小姐', 'Evan'])
         self.assertEqual(mail['people'][3], {'name': '陳小姐', 'mail': ''})
-        self.assertEqual(mail['missing'], ['陳小姐', 'Evan'])                 # two Erics: the user picks one
+        self.assertEqual(mail['missing'], ['陳小姐', 'Evan'])                 # two Evans: the user picks one
         self.assertNotIn('', mail['to'])
 
     def test_the_recipients_follow_the_people_changed_after_the_meeting_was_opened(self):
@@ -3189,7 +3189,7 @@ class MailDefaults(Flows):
     def test_sending_remembers_a_corrected_name_to_its_address(self):
         self.c.learn('hugozhuang@example.com', '莊志豪', 'directory')
         self.c.learn('hugohsu@example.com', '許俊宏', 'directory')
-        self.assertEqual(self.c.address_of('Hugo'), '')                       # two Erics, so Hugo was missing
+        self.assertEqual(self.c.address_of('Hugo'), '')                       # two Hugos, so Hugo was missing
         minutes_app.cmd_contacts(self.job(), json.dumps([{'name': 'Hugo', 'mail': 'hugohsu@example.com'}]))
         self.assertEqual(self.c.address_of('Hugo'), 'hugohsu@example.com')    # the user's pick is remembered
 
@@ -3738,7 +3738,7 @@ class People(unittest.TestCase):
     def test_the_attendees_line_without_blanks(self):
         self.assertEqual(minutes_app.attendees('* 主持人：Vin\n* 與會人員：Vin、Mia、雅婷\n'), ['Vin', 'Mia', '雅婷'])
         self.assertEqual(minutes_app.attendees('* 與會人員：Vin、[請補姓名]'), ['Vin'])
-        self.assertEqual(minutes_app.attendees('* Attendees: Janice Chen, Ming Wang'), ['Janice Chen', 'Ming Wang'])
+        self.assertEqual(minutes_app.attendees('* Attendees: Vera Chen, Ming Wang'), ['Vera Chen', 'Ming Wang'])
         self.assertEqual(minutes_app.attendees('沒有這一行'), [])
 
 

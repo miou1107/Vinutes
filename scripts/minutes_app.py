@@ -15,9 +15,11 @@ Usage (the app runs these; each prints one last line `JSON {...}`, or exits with
   minutes_app.py undo <job>                        back to the minutes before the last Claude change
   minutes_app.py reply <job> <comment id> <text>   answer a comment on the Google Doc
   minutes_app.py resolve <job> <comment id>        mark a comment resolved
-  minutes_app.py confirm <job> <item>              the user checked one of Claude's guesses (待確認)
-  minutes_app.py skip <job> <item>                 the user leaves a guess as it is: the card goes, nothing learned
-  minutes_app.py skip_blank <job> <item>           a 待補充 blank left unfilled: it goes from the minutes
+  minutes_app.py side <job> <clicks JSON>          what the user clicked in the side panel, in order, saved together:
+                                                   確認無誤 and 略過 on Claude's guesses (待確認), 略過 on a blank
+                                                   (待補充: it goes from the minutes), and under 人員 a voice named or
+                                                   taken off and people taken off the meeting
+  minutes_app.py confirm | skip | skip_blank <job> <item>   one such click, from a window older than `side`
   minutes_app.py drop_voice <job> <letter> [back]  移除講者 X under 人員 (a voice that is no one), or put it back
   minutes_app.py correct <job> <item> <right>      the user puts a guess right: Claude changes the minutes to it
   minutes_app.py ask_many <job> <json>             requests still waiting when the window closed, one after another
@@ -166,6 +168,7 @@ class Job:
         self.result = read_json(self.dir / 'result.json')
         self.state_file = self.dir / '同步.json'
         self.state = read_json(self.state_file)
+        self.holds = False                            # push_edit keeps what it is given here for now (side_clicks)
 
     @property
     def id(self) -> str:
@@ -1060,7 +1063,7 @@ def people_change(job: Job, names: list[str], renames=()) -> dict:
     return result
 
 
-def cmd_people(job: Job, action: str, name: str, group: str = ''):
+def change_people(job: Job, action: str, name: str, group: str = '') -> dict:
     """+ 加人 (add), ✕ (remove), 移除全部 (remove_silent: everyone listed who did not speak), or a guess about a voice
     the recording could not tell (add with its letter)."""
     name = one_line(name, 30)
@@ -1099,11 +1102,13 @@ def cmd_people(job: Job, action: str, name: str, group: str = ''):
         sys.exit(__doc__)
     if action == 'add' and group:
         renames.append((group, '', name))
-    result = people_change(job, names, renames)
+    return people_change(job, names, renames)
+
+
+def cmd_people(job: Job, action: str, name: str, group: str = ''):
+    result = change_people(job, action, name, group)
     remember_roster(job)
-    answer(job, result, html=bool(result.get('reload')), people=meeting_people(job), voices=voices_view(job),
-           speakers=speakers_shown(job), silent=silent_people(job),
-           transcript=transcript(job), log=job.log_entries()[:200])
+    answer(job, result, html=bool(result.get('reload')), **voice_lists(job))
 
 
 def check_items(job: Job) -> list[dict]:
@@ -1896,9 +1901,12 @@ def cmd_move_learned(job: Job, item_id: int, where: str):
 # --- pushing an edit -------------------------------------------------------------------------
 
 def push_edit(job: Job, new_md: str, who: str | None = None) -> dict:
-    """Keep the edit on this computer first, then send the Doc exactly the paragraphs that changed."""
+    """Keep the edit on this computer first, then send the Doc exactly the paragraphs that changed. While the job
+    holds its edits, sending waits: several clicks go to the Doc once (side_clicks)."""
     if new_md.strip() != job.md.strip():
         job.write_md(new_md)
+    if job.holds:
+        return fresh()
     result = sync_up(job, who)
     charts_after_edit(job)
     return result
@@ -2495,6 +2503,7 @@ def ai_edit_done(job: Job, done, work: Path, md: str, opened: str, label: str, r
             sys.exit(why)
     (job.dir / '復原.md').write_text(md, encoding='utf-8')          # before Claude
     (job.dir / '復原後.md').write_text(new, encoding='utf-8')       # Claude's version, to undo only what Claude did
+    job.state.pop('undo_of', None)
     relearn(job, md, new)
     result = push_edit(job, new, who=ai)
     if result['dropped']:                            # the Doc changed shape meanwhile: Claude's change is in a side file
@@ -2592,38 +2601,33 @@ def cmd_resolve(job: Job, cid: str):
     out({'resolved': cid})
 
 
-def cmd_confirm(job: Job, label: str):
+def settle_guess(job: Job, label: str, right: bool) -> list[dict]:
+    """確認無誤 (right) or 略過 on one of Claude's guesses: its card goes and the minutes stay as they are. Confirmed,
+    what was heard wrong is learned and a new person is the project's; skipped, nothing is."""
     item = next((c for c in check_items(job) if c['label'] == label), None)
-    if not item:
-        sys.exit(t('check_missing'))
-    job.state.setdefault('confirmed', []).append(label)
-    job.log(me(), t('log_confirmed', label=label))
+    if not item:                                     # answered some other way meanwhile
+        return []
+    job.state.setdefault('confirmed' if right else 'skipped', []).append(label)
+    job.log(me(), t('log_confirmed' if right else 'log_skipped', label=label))
     learned = []
     who = item.get('person') or item.get('who')
-    if who and project_of(job):                       # 新的人名 or 講者 B 推測是…: the person is the project's
+    if right and who and project_of(job):             # 新的人名 or 講者 B 推測是…: the person is the project's
         briefs.add_person(project_of(job), who, item.get('role', ''))
         job.log(me(), t('log_brief_person', name=who, project=project_of(job)))
     heard, meant = item['heard'], item['meant']
     tidy = all(0 < len(w) <= 30 and not re.search(r'[|\n\r]', w) for w in (heard, meant))
-    if tidy and heard != meant and heard in label and meant in label:
+    if right and tidy and heard != meant and heard in label and meant in label:
         learned.append(public(remember(job, 'term', heard, meant, 'confirm')))
     job.save_state()
-    out({'check': check_items(job), 'learned': learned})
+    return learned
 
 
-def cmd_skip(job: Job, label: str):
-    """A guess the user does not want to handle: the card goes, the minutes stay as they are, nothing is learned."""
-    if not any(c['label'] == label for c in check_items(job)):
-        sys.exit(t('check_missing'))
-    job.state.setdefault('skipped', []).append(label)
-    job.log(me(), t('log_skipped', label=label))
-    job.save_state()
-    out({'check': check_items(job)})
-
-
-def cmd_skip_blank(job: Job, label: str):
-    """略過 on a 待補充 item: the blank is not going to be filled, so it goes from the minutes with the words that
-    ask for it (without_blank). Kept for 復原 the way a change by Claude is."""
+def take_blanks(job: Job, blanks: list[dict], gone: list[str]) -> list[dict]:
+    """略過 on 待補充 items: nobody is going to fill them, so the blanks go from the minutes with the words that ask for
+    them (without_blank); `gone` gets their labels. One filled or gone meanwhile needs nothing. 復原 brings them back,
+    unless it still has a change by Claude to take back: that one stays."""
+    if not job.md_path:
+        sys.exit(NO_FILE)
     learned = cmd_learn(job)
     if job.doc_id and not connect():                 # from the Doc as it is now
         sync_up(job)
@@ -2631,26 +2635,98 @@ def cmd_skip_blank(job: Job, label: str):
             pull(job)
         except SystemExit:
             pass
-    md = job.md
-    item = next((i for i in todo_items(job, md) if i['label'] == label), None)
-    new = without_blank(md, item['label'], item['anchor']) if item else md
-    if new == md:
-        sys.exit(t('check_missing'))
+    md = new = job.md
+    taken = []
+    for x in blanks:
+        item = next((i for i in todo_items(job, new) if i['label'] == x['item'] and x['anchor'] in ('', i['anchor'])), None)
+        without = without_blank(new, item['label'], item['anchor']) if item else new
+        if without != new:
+            new = without
+            taken.append(item['label'])
+    if not taken:
+        return learned
     if job.doc_id and doc_sync.shapes(doc_sync.parse(md)[1]) != doc_sync.shapes(doc_sync.parse(new)[1]):
         why = whole_upload_blocked(job)              # a line taken out: the Doc is sent again as a whole
         if why:
             sys.exit(why)
-    (job.dir / '復原.md').write_text(md, encoding='utf-8')
-    (job.dir / '復原後.md').write_text(new, encoding='utf-8')
+    before, after = job.dir / '復原.md', job.dir / '復原後.md'
+    if job.state.get('undo_of') == 'blank' or not (before.is_file() and after.is_file()):
+        before.write_text(md, encoding='utf-8')
+        after.write_text(new, encoding='utf-8')
+        job.state['undo_of'] = 'blank'
     relearn(job, md, new)                            # not learned as the user's way of writing
-    result = push_edit(job, new, who=me())
-    if result['dropped']:
+    push_edit(job, new, who=me())
+    gone += taken
+    return learned
+
+
+# what the window's side panel sends, by kind: 確認無誤 and 略過 on a guess, 略過 on a blank; a voice named, a person
+# taken off with ✕ or everyone who did not speak with 移除全部, a voice taken off (移除講者 X) or put back (復原)
+CARD_CLICKS, PEOPLE_CLICKS = {'confirm', 'skip', 'blank'}, {'speaker', 'leave', 'leaveAll', 'drop', 'back'}
+
+
+def clicks_in(items) -> list[dict]:
+    """The side panel's clicks among what the window sent; one it could not have sent is left out."""
+    clicks = []
+    for x in items if isinstance(items, list) else []:
+        x = {k: str(x.get(k) or '') for k in ('kind', 'item', 'anchor', 'group', 'name')} if isinstance(x, dict) else {}
+        kind, name = x.get('kind'), x.get('name', '').strip()
+        voice = bool(re.fullmatch(r'[A-Z]', x.get('group', '')))
+        if (kind in CARD_CLICKS and x['item'] or kind == 'leaveAll' or kind == 'leave' and name
+                or kind in ('drop', 'back') and voice or kind == 'speaker' and voice and 0 < len(name) <= 30):
+            clicks.append({**x, 'name': name})
+    return clicks
+
+
+def side_click(job: Job, x: dict) -> list[dict]:
+    kind, group = x['kind'], x['group']
+    if kind in ('confirm', 'skip'):
+        return settle_guess(job, x['item'], right=kind == 'confirm')
+    if kind == 'speaker':
+        name_voice(job, group, x['name'])
+    elif kind in ('drop', 'back'):
+        drop_voice(job, group, back=kind == 'back')
+    else:
+        change_people(job, 'remove_silent' if kind == 'leaveAll' else 'remove', x['name'])
+    return []
+
+
+def side_clicks(job: Job, clicks: list[dict]) -> tuple[dict, list[dict], list[str]]:
+    """What the user clicked in the side panel, done one after another on this computer and sent to the Doc once (Vin
+    2026-12-26: every click waited for the one before it). The blanks go first, while the minutes still have the words
+    their cards showed. A click that cannot be done is passed over; the last list says why."""
+    before, learned, failed, gone = job.md, [], [], []
+    blanks = [x for x in clicks if x['kind'] == 'blank']
+    steps = [lambda: take_blanks(job, blanks, gone)] if blanks else []
+    steps += [lambda x=x: side_click(job, x) for x in clicks if x['kind'] != 'blank']
+    job.holds = True
+    for step in steps:
+        try:
+            learned += step()
+        except SystemExit as err:
+            failed.append(str(err.code or ''))
+    job.holds = False
+    if any(x['kind'] in PEOPLE_CLICKS for x in clicks):
+        remember_roster(job)
+    result = push_edit(job, job.md, who=me()) if job.md != before else fresh()
+    if result['dropped'] and job.state.get('undo_of') == 'blank':   # the change is in a side file, not in the minutes
         for name in ('復原.md', '復原後.md'):
             (job.dir / name).unlink(missing_ok=True)
-    else:
+    for label in [] if result['dropped'] else gone:
         job.log(me(), t('log_skipped', label=label), 'edit')
     job.save_state()
-    answer(job, result, html=True, learned=learned)
+    return result, learned, failed
+
+
+def cmd_side(job: Job, raw: str):
+    try:
+        clicks = clicks_in(json.loads(raw))
+    except ValueError:
+        clicks = []
+    before = job.md
+    result, learned, failed = side_clicks(job, clicks)
+    lists = voice_lists(job) if any(x['kind'] in PEOPLE_CLICKS for x in clicks) else {'log': job.log_entries()[:200]}
+    answer(job, result, html=job.md != before, learned=learned, failed=failed, **lists)
 
 
 # what the AI is told when the user puts a guess right, in the minutes' language
@@ -2707,21 +2783,23 @@ def cmd_correct(job: Job, label: str, right: str):
 
 
 def cmd_ask_many(job: Job, raw: str):
-    """What was still waiting under 待修改 when the window closed (each {kind: ask | quick | correct, text, item,
-    pictures, refs}), and the voices named under 人員 meanwhile ({kind: speaker, group, name}), done in order in this
-    one process, which holds the meeting's turn; one that cannot be done is passed over and the rest still go."""
+    """What was still waiting when the window closed, done in this one process, which holds the meeting's turn: the
+    side panel's clicks first (clicks_in), then the requests under 待修改 in order (each {kind: ask | quick | correct,
+    text, item, pictures, refs}). One that cannot be done is passed over and the rest still go."""
     try:
         items = [x for x in json.loads(raw) if isinstance(x, dict)]
     except ValueError:
         items = []
+    clicks = clicks_in(items)
+    if clicks:
+        for why in side_clicks(job, clicks)[2]:
+            job.log(me(), why)
     for x in items:
         job = Job(job.dir)                           # each one starts from the minutes the one before left
         kind, text = x.get('kind'), str(x.get('text') or '').strip()
         try:
             if kind == 'correct':
                 cmd_correct(job, str(x.get('item') or ''), text)
-            elif kind == 'speaker' and re.fullmatch(r'[A-Z]', str(x.get('group') or '')) and 0 < len(name := str(x.get('name') or '').strip()) <= 30:
-                cmd_speaker(job, x['group'], name)
             elif kind == 'quick' and QUICK_NAMES.get(text, text) in QUICK['en']:
                 key = QUICK_NAMES.get(text, text)
                 ai_edit(job, QUICK[job.lang][key], key)
@@ -2753,18 +2831,19 @@ def transcript(job: Job) -> list[dict]:
     return lines
 
 
-def voices_view(job: Job) -> list[dict]:
-    """The voices in the transcript, most talk first: who (a name or 講者 X), how long, a stretch to listen to."""
+def voices_view(job: Job, off: bool = False) -> list[dict]:
+    """The voices in the transcript, most talk first: who (a name or 講者 X), how long, a stretch to listen to. `off`:
+    the ones the user took off instead, listed under 人員 with 復原."""
     data = speakers.load(job.dir)
     return [{'group': k, 'name': g.get('name') or '', 'label': g.get('name') or f'{t("speaker")} {k}',
              'minutes': max(1, round(g.get('seconds', 0) / 60)), 'sample': g.get('sample') or [0, 0]}
-            for k, g in (data.get('groups') or {}).items() if not g.get('off')]
+            for k, g in (data.get('groups') or {}).items() if bool(g.get('off')) == off]
 
 
-def voices_off(job: Job) -> list[dict]:
-    """The voices the user took off, listed under 人員 with 復原."""
-    groups = speakers.load(job.dir).get('groups') or {}
-    return [{'group': k, 'label': f'{t("speaker")} {k}'} for k, g in groups.items() if g.get('off')]
+def voice_lists(job: Job) -> dict:
+    """What the window shows about the voices, and the activity log, after a change to them."""
+    return {'transcript': transcript(job), 'voices': voices_view(job), 'voices_off': voices_view(job, off=True),
+            'voice_names': speakers.known_names(), 'log': job.log_entries()[:200]}
 
 
 ABOUT_VOICE = r'^\s*(?i:講者|speaker)\s*{}(?![A-Za-z])'    # a 待確認 line about one voice: 講者 C 只有附和…
@@ -2773,7 +2852,7 @@ ASKS_WHO = re.compile(r'姓名|名字|是誰|身分|身份|未列與會|請補|�
 NOBODY = re.compile(r'雜音|噪音|不是人|誤判|同一|分身|不用|沒有|無此|同\s*[A-Z]\b|\bnoise\b|\bnobody\b|same as', re.I)
 
 
-def cmd_drop_voice(job: Job, group: str, back: bool = False):
+def drop_voice(job: Job, group: str, back: bool = False):
     """移除講者 X under 人員, or 復原 (Vin 2026-10-19). Taken off, the voice is no one: its menu and card go, the name
     the minutes gave it is no longer its, and the 待確認 items about it are put aside; the minutes stay as they are."""
     about = re.compile(ABOUT_VOICE.format(re.escape(group)))
@@ -2794,28 +2873,36 @@ def cmd_drop_voice(job: Job, group: str, back: bool = False):
             save_speaker(job, group, was['name'])
     job.save_state()
     job.log(me(), t('log_voice_back' if back else 'log_voice_off', who=who), 'speaker')
+
+
+def cmd_drop_voice(job: Job, group: str, back: bool = False):
+    drop_voice(job, group, back)
     remember_roster(job)                              # a voice wrongly named leaves the department's roster with it
-    answer(job, fresh(), transcript=transcript(job), voices=voices_view(job), voices_off=voices_off(job),
-           voice_names=speakers.known_names(), people=meeting_people(job), speakers=speakers_shown(job),
-           silent=silent_people(job), log=job.log_entries()[:200])
+    answer(job, fresh(), **voice_lists(job))
 
 
 def cmd_speaker(job: Job, group: str, name: str, line: str = ''):
     """The user named a voice in the transcript: every line of it, or one line."""
+    if line.isdigit():                                # one line: only the transcript
+        speakers.set_name(job.dir, group, name, int(line))
+        lines = transcript(job)
+        what = t('speaker_line_at', at=lines[int(line)]['at']) if int(line) < len(lines) else t('speaker_a_line')
+        job.log(me(), t('log_speaker', what=what, who=name.strip()[:30]), 'speaker')
+        return out(voice_lists(job))
+    result = name_voice(job, group, name)
+    remember_roster(job)
+    answer(job, result, html=bool(result.get('reload')), **voice_lists(job))
+
+
+def name_voice(job: Job, group: str, name: str) -> dict:
+    """A voice is this person, in every line of it: the person was there, so the minutes and the project say so."""
     before = (next((v['name'] for v in voices_view(job) if v['group'] == group), '')
               or speaker_map(job).get(group, ''))       # the name the minutes use for this voice now
     guesses = [c['label'] for c in check_items(job) if group in (c.get('speaker'), c.get('voice'))]   # before the name
-    speakers.set_name(job.dir, group, name, int(line) if line.isdigit() else None)
+    speakers.set_name(job.dir, group, name, None)
     who = name.strip()[:30]
-    lines = transcript(job)
-    what = ((t('speaker_line_at', at=lines[int(line)]['at']) if int(line) < len(lines) else t('speaker_a_line'))
-            if line.isdigit() else f'{t("speaker")} {group}')
-    job.log(me(), t('log_speaker', what=what, who=who), 'speaker')
-    extra = {'transcript': transcript(job), 'voices': voices_view(job), 'voice_names': speakers.known_names(),
-             'remembered': who}
-    if line.isdigit():                                # one line: only the transcript
-        return out(extra)
-    project = project_of(job)                        # the whole voice: the person was there, the minutes say so
+    job.log(me(), t('log_speaker', what=f'{t("speaker")} {group}', who=who), 'speaker')
+    project = project_of(job)
     names = meeting_people(job)
     if before and not same_name(before, who):         # the voice had another name: that one goes, in the minutes too
         names = [n for n in names if not same_name(n, before) or same_name(n, who)]   # Vin -> 黃建國 keeps 黃建國(Vin(Vinston))
@@ -2826,10 +2913,7 @@ def cmd_speaker(job: Job, group: str, name: str, line: str = ''):
     if settled:
         job.state.setdefault('confirmed', []).extend(settled)
         job.save_state()
-    result = people_change(job, names, [(group, before, who)])
-    remember_roster(job)
-    answer(job, result, html=bool(result.get('reload')), people=meeting_people(job), speakers=speakers_shown(job),
-           silent=silent_people(job), **extra)
+    return people_change(job, names, [(group, before, who)])
 
 
 def finished_body(body: str) -> str:
@@ -3185,7 +3269,7 @@ def page(job: Job, base: dict, md: str, html_text: str, **over) -> dict:
             'log': job.log_entries()[:200], 'mail': mail_defaults(job),
             'sent': {'at': short_time(job.result['sent_at']), 'count': len((job.result.get('mail') or {}).get('to', [])),
                      'format': format_words(job.result.get('sent_format'))} if job.result.get('sent_at') else None,
-            'transcript': transcript(job), 'voices': voices_view(job), 'voices_off': voices_off(job),
+            'transcript': transcript(job), 'voices': voices_view(job), 'voices_off': voices_view(job, off=True),
             'voice_names': speakers.known_names(), 'attendees': attendees(md), 'people': meeting_people(job), 'people_known': known_people(), 'calendar': calendar_payload(job),
             'speakers': speakers_shown(job), 'silent': silent_people(job),
             'attach_files': len(linked_files(job, md)), 'attachments': attachments_listed(md), **ai_choice(),
@@ -3316,8 +3400,8 @@ def cmd_locate(job: Job, words: str):
 
 TURN: list = []
 CHANGES = {'attach', 'save', 'learn', 'unlearn', 'relearn', 'move_learned', 'ask', 'quick', 'undo', 'reply', 'resolve', 'confirm', 'refresh',
-           'people', 'speaker', 'note', 'replace', 'skip', 'skip_blank', 'correct', 'drop_voice', 'ask_many'}
-NEEDS_FILE = {'attach', 'save', 'learn', 'ask', 'quick', 'undo', 'note', 'replace', 'skip_blank', 'correct', 'ask_many'}
+           'people', 'speaker', 'note', 'replace', 'side', 'skip', 'skip_blank', 'correct', 'drop_voice', 'ask_many'}
+NEEDS_FILE = {'attach', 'save', 'learn', 'ask', 'quick', 'undo', 'note', 'replace', 'correct', 'ask_many'}
 
 
 def wait_for_turn(job: Job):
@@ -3433,16 +3517,14 @@ def main():
         cmd_reply(job, rest[0], ' '.join(rest[1:]))
     elif cmd == 'resolve' and rest:
         cmd_resolve(job, rest[0])
-    elif cmd == 'confirm' and rest:
-        cmd_confirm(job, ' '.join(rest))
+    elif cmd == 'side' and rest:
+        cmd_side(job, rest[0])
+    elif cmd in ('confirm', 'skip', 'skip_blank') and rest:   # sent until the update has opened the new window
+        cmd_side(job, json.dumps([{'kind': 'blank' if cmd == 'skip_blank' else cmd, 'item': ' '.join(rest)}]))
     elif cmd == 'ask_many' and rest:
         cmd_ask_many(job, rest[0])
     elif cmd == 'drop_voice' and rest:
         cmd_drop_voice(job, rest[0], len(rest) > 1 and rest[1] == 'back')
-    elif cmd == 'skip' and rest:
-        cmd_skip(job, ' '.join(rest))
-    elif cmd == 'skip_blank' and rest:
-        cmd_skip_blank(job, ' '.join(rest))
     elif cmd == 'correct' and len(rest) == 2:
         cmd_correct(job, rest[0], rest[1])
     elif cmd == 'attach' and len(rest) >= 2:

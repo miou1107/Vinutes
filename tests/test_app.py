@@ -1281,28 +1281,100 @@ class SkipBlank(unittest.TestCase):
 class SkipBlankFlow(Flows):
     """略過 on a 待補充 card takes the blank out of the Doc, and 復原 brings it back."""
 
-    def test_the_blank_leaves_the_doc_and_undo_brings_it_back(self):
-        sent = []
-        ds.push = lambda doc_id, base, new: (sent.append(new), (ds.Plan([{'x': 1}], [], []), fake_doc(new), True))[1]
-        saved_connect = minutes_app.connect
+    def setUp(self):
+        super().setUp()
+        self.sent = []
+        ds.push = lambda doc_id, base, new: (self.sent.append(new), (ds.Plan([{'x': 1}], [], []), fake_doc(new), True))[1]
+        self.saved_connect, self.saved_blocked = minutes_app.connect, minutes_app.whole_upload_blocked
         minutes_app.connect = lambda: 'OFFLINE'
-        try:
-            label = next(i['label'] for i in minutes_app.todo_items(self.job(), MINUTES) if '社群活動執行' in i['anchor']
-                         or i['label'] == '社群活動執行')
-            minutes_app.cmd_skip_blank(self.job(), label)
-            md = self.md_path.read_text(encoding='utf-8')
-            self.assertIn('| 1 | 社群活動執行 |', md)
-            self.assertNotIn(label, [i['label'] for i in self.outs[-1]['todo']])
-            self.assertEqual(sent[-1], md)
-            self.assertTrue(self.outs[-1]['can_undo'])
-            minutes_app.cmd_undo(self.job())
-            self.assertEqual(self.md_path.read_text(encoding='utf-8'), MINUTES)
-        finally:
-            minutes_app.connect = saved_connect
 
-    def test_an_item_with_no_blank_left_is_refused(self):
-        with self.assertRaises(SystemExit):
-            minutes_app.cmd_skip_blank(self.job(), '沒有這一項')
+    def tearDown(self):
+        minutes_app.connect, minutes_app.whole_upload_blocked = self.saved_connect, self.saved_blocked
+        super().tearDown()
+
+    def md(self) -> str:
+        return self.md_path.read_text(encoding='utf-8')
+
+    def items(self) -> list[dict]:
+        return minutes_app.todo_items(self.job(), self.md())
+
+    def skip(self, *items, **more):
+        clicks = [{'kind': 'blank', 'item': i['label'], 'anchor': i['anchor']} for i in items]
+        minutes_app.cmd_side(self.job(), json.dumps(clicks, ensure_ascii=False))
+        return self.outs[-1]
+
+    def campaign(self) -> dict:
+        return next(i for i in self.items() if '社群活動執行' in (i['anchor'], i['label']))
+
+    def test_the_blank_leaves_the_doc_and_undo_brings_it_back(self):
+        item = self.campaign()
+        out = self.skip(item)
+        self.assertIn('| 1 | 社群活動執行 |', self.md())
+        self.assertNotIn(item['label'], [i['label'] for i in out['todo']])
+        self.assertEqual(self.sent, [self.md()])
+        self.assertTrue(out['can_undo'])
+        self.assertIn('html', out)
+        minutes_app.cmd_undo(self.job())
+        self.assertEqual(self.md(), MINUTES)
+
+    def test_a_blank_filled_or_gone_meanwhile_needs_nothing(self):
+        out = self.skip({'label': '沒有這一項', 'anchor': '沒有這一項'})
+        self.assertEqual((out['failed'], self.sent, self.md()), ([], [], MINUTES))
+        self.assertFalse(out['can_undo'])
+        self.assertNotIn('略過', ' '.join(e['text'] for e in self.job().log_entries()))
+
+    def test_several_blanks_go_to_the_doc_once_and_come_back_together(self):
+        items = self.items()
+        self.assertGreater(len(items), 1)
+        out = self.skip(*items)
+        self.assertEqual((out['todo'], len(self.sent), out['failed']), ([], 1, []))
+        self.assertNotIn(minutes_app.BLANK, self.md())
+        minutes_app.cmd_undo(self.job())
+        self.assertEqual(self.md(), MINUTES)
+
+    def test_a_blank_with_the_same_name_as_another_is_the_one_clicked(self):
+        md = MINUTES + '\n## 五、待確認\n\n- 甲案負責人：[__]\n- 乙案負責人：[__]\n'
+        for name in ('minutes.md',):
+            (self.root / name).write_text(md, encoding='utf-8')
+        for name in ('同步基準.md', '學習基準.md'):
+            (self.job_dir / name).write_text(md, encoding='utf-8')
+        r = json.loads((self.job_dir / 'result.json').read_text(encoding='utf-8'))
+        r['todo'] = [{'label': '負責人', 'line': '甲案負責人'}, {'label': '負責人', 'line': '乙案負責人'}]
+        (self.job_dir / 'result.json').write_text(json.dumps(r, ensure_ascii=False), encoding='utf-8')
+        self.skip({'label': '負責人', 'anchor': '乙案負責人'})
+        self.assertIn('甲案負責人：[__]', self.md())
+        self.assertNotIn('乙案負責人：[__]', self.md())
+
+    def test_a_change_by_claude_can_still_be_undone_after_a_blank_is_skipped(self):
+        claude = MINUTES.replace('主要投放在 Threads 與 Instagram。', '主要投放在社群平台。')
+        self.md_path.write_text(claude, encoding='utf-8')
+        for name, text in (('同步基準.md', claude), ('學習基準.md', claude), ('復原.md', MINUTES), ('復原後.md', claude)):
+            (self.job_dir / name).write_text(text, encoding='utf-8')
+        self.skip(self.campaign())
+        self.assertEqual((self.job_dir / '復原.md').read_text(encoding='utf-8'), MINUTES)
+        skipped = self.md()
+        minutes_app.cmd_undo(self.job())
+        self.assertEqual(self.md(), skipped.replace('主要投放在社群平台。', '主要投放在 Threads 與 Instagram。'))
+
+    def test_the_last_skip_is_the_one_undone(self):
+        first, second = self.items()[:2]
+        self.skip(first)
+        between = self.md()
+        self.skip(second)
+        minutes_app.cmd_undo(self.job())
+        self.assertEqual(self.md(), between)
+
+    def test_a_skip_the_doc_did_not_take_leaves_nothing_to_undo(self):
+        ds.push = lambda *a: (_ for _ in ()).throw(ds.Structural('moved'))
+        ds.get_doc = lambda doc_id: fake_doc(MINUTES)
+        saved = minutes_app.full_upload
+        minutes_app.full_upload = lambda job, base, local, result: {**result, 'dropped': True, 'held': '沒有改到'}
+        try:
+            out = self.skip(self.campaign())
+        finally:
+            minutes_app.full_upload = saved
+        self.assertEqual((out['held'], out['can_undo']), ('沒有改到', False))
+        self.assertNotIn('略過', ' '.join(e['text'] for e in self.job().log_entries()))
 
 
 class AttachmentsSection(unittest.TestCase):
@@ -4190,21 +4262,21 @@ class ProjectBrief(unittest.TestCase):
     def test_confirming_a_new_name_puts_the_person_in_the_brief(self):
         item = next(c for c in minutes_app.check_items(self.job()) if c.get('person'))
         self.assertEqual((item['person'], item['role']), ('Grace', '說明會窗口'))
-        minutes_app.cmd_confirm(self.job(), '新的人名：Grace')
+        minutes_app.cmd_side(self.job(), json.dumps([{'kind': 'confirm', 'item': '新的人名：Grace'}]))
         self.assertEqual([(p['name'], p['role']) for p in self.briefs.load('官網改版')['people']],
                          [('Grace', '說明會窗口')])
         self.assertNotIn('新的人名：Grace', [c['label'] for c in minutes_app.check_items(self.job())])
 
     def test_a_confirmed_word_goes_into_the_project_brief(self):
         minutes_app.save_project_people('官網改版', ['Kevin'])
-        minutes_app.cmd_confirm(self.job(), '「凱文」推測是 Kevin')
+        minutes_app.cmd_side(self.job(), json.dumps([{'kind': 'confirm', 'item': '「凱文」推測是 Kevin'}]))
         self.assertEqual(self.briefs.load('官網改版')['people'][0]['heard'], ['凱文'])   # Kevin is a person: on him
         self.assertEqual(self.glossary(), '')
         learned = self.outs[-1]['learned'][0]
         self.assertEqual((learned['where'], learned['project']), ('brief', '官網改版'))
 
     def test_a_learned_word_moves_to_the_glossary_and_back_and_can_be_taken_back(self):
-        minutes_app.cmd_confirm(self.job(), '「凱文」推測是 Kevin')
+        minutes_app.cmd_side(self.job(), json.dumps([{'kind': 'confirm', 'item': '「凱文」推測是 Kevin'}]))
         item_id = self.outs[-1]['learned'][0]['id']
         self.assertEqual([t['word'] for t in self.briefs.load('官網改版')['terms']], ['Kevin'])   # no such person yet
         minutes_app.cmd_move_learned(self.job(), item_id, 'glossary')
@@ -4220,7 +4292,7 @@ class ProjectBrief(unittest.TestCase):
 
     def test_a_meeting_without_a_project_learns_into_the_glossary(self):
         self.result(project='')
-        minutes_app.cmd_confirm(self.job(), '「凱文」推測是 Kevin')
+        minutes_app.cmd_side(self.job(), json.dumps([{'kind': 'confirm', 'item': '「凱文」推測是 Kevin'}]))
         self.assertIn('| 凱文 | Kevin |', self.glossary())
         self.assertNotIn('where', self.outs[-1]['learned'][0])
         self.assertNotIn('新的人名：Grace', [c['label'] for c in minutes_app.check_items(self.job())])   # nobody to add her to
@@ -4443,7 +4515,7 @@ class ProjectBrief(unittest.TestCase):
                          (['Amy'], ['POC'], '十二月底結案。'))
 
     def test_a_word_taken_back_after_a_rename_comes_off_the_new_name(self):
-        minutes_app.cmd_confirm(self.job(), '「凱文」推測是 Kevin')
+        minutes_app.cmd_side(self.job(), json.dumps([{'kind': 'confirm', 'item': '「凱文」推測是 Kevin'}]))
         item_id = self.outs[-1]['learned'][0]['id']
         minutes_app.cmd_rename_project('官網改版', '官網改版二期')
         self.result(project='官網改版二期')
@@ -4606,14 +4678,38 @@ class AskTheAi(unittest.TestCase):
         self.assertFalse([a for a in claude if a.startswith('--image')])   # Claude opens the file itself
 
     def test_skipping_a_guess_takes_the_card_off_and_learns_nothing(self):
-        minutes_app.cmd_skip(self.job(), '「Fresh」推測是 Threads')
+        skip = json.dumps([{'kind': 'skip', 'item': '「Fresh」推測是 Threads'}])
+        minutes_app.cmd_side(self.job(), skip)
         self.assertNotIn('「Fresh」推測是 Threads', self.labels())
         self.assertNotIn('「Fresh」推測是 Threads', [c['label'] for c in self.outs[-1]['check']])
         self.assertEqual(self.briefs.load('官網改版')['terms'], [])
         self.assertNotIn('Fresh', self.glossary())
         self.assertIn('略過', ' '.join(e['text'] for e in self.job().log_entries()))
-        with self.assertRaises(SystemExit):
-            minutes_app.cmd_skip(self.job(), '「Fresh」推測是 Threads')    # already gone
+        minutes_app.cmd_side(self.job(), skip)                            # already gone: nothing to do
+        self.assertEqual(self.outs[-1]['failed'], [])
+        self.assertEqual(self.job().state['skipped'], ['「Fresh」推測是 Threads'])
+
+    def test_a_window_older_than_this_version_still_gets_its_answers(self):
+        # the update pulls the scripts a minute or two before the new window opens
+        self.main('confirm', str(self.job_dir), '「Fresh」推測是 Threads')
+        self.assertNotIn('「Fresh」推測是 Threads', [c['label'] for c in self.outs[-1]['check']])
+        self.assertTrue(self.outs[-1]['learned'])
+        self.main('skip', str(self.job_dir), '講者 C 只有附和，未列與會')
+        self.assertNotIn('講者 C 只有附和，未列與會', [c['label'] for c in self.outs[-1]['check']])
+        label = minutes_app.todo_items(self.job(), self.job().md)[0]['label']
+        self.main('skip_blank', str(self.job_dir), label)
+        self.assertNotIn(label, [i['label'] for i in self.outs[-1]['todo']])
+
+    def test_clicks_left_by_a_closed_window_go_in_before_the_requests(self):
+        items = [{'kind': 'confirm', 'item': '「Fresh」推測是 Threads'}, {'kind': 'speaker', 'group': 'Z', 'name': 'Mia'},
+                 {'kind': 'ask', 'text': '主持人是王小明'}]
+        self.main('ask_many', str(self.job_dir), json.dumps(items, ensure_ascii=False))
+        self.assertNotIn('「Fresh」推測是 Threads', self.labels())
+        self.assertEqual(len(self.calls), 1)
+        self.assertIn('主持人是王小明', self.calls[0]['prompt'])
+        log = [e['text'] for e in self.job().log_entries()]
+        self.assertTrue(any('Fresh' in x for x in log))
+        self.assertIn(minutes_app.t('speakers_none'), log)                # no such voice: said in 操作紀錄
 
     def glossary(self):
         path = minutes_app.CONFIG / 'glossary.md'
@@ -5041,6 +5137,11 @@ def js_function(src: str, start: str) -> str:
     raise AssertionError(start)
 
 
+def js_consts(src: str, *names: str) -> list[str]:
+    """The one-line consts of app.js with these names."""
+    return [next(line for line in src.splitlines() if line.startswith(f'const {name} = ')) for name in names]
+
+
 class MailRecipients(unittest.TestCase):
     """The mail's recipients in the window: asked again each time the sheet opens and by 重新整理, which like 全部移除
     asks first (Vin 2026-12-24, prototypes/mail-tidy.html)."""
@@ -5050,10 +5151,10 @@ class MailRecipients(unittest.TestCase):
         if not shutil.which('node'):
             self.skipTest('node is not installed')
         code = '\n'.join([
-            "const S = { sel: 'm1', sheet: 'mail', peopleBusy: false, peopleLater: {}, peopleSending: {}, d: { mail: { people: [], to: [] } }, mail: { rcpts: [], err: '' } };",
+            "const S = { sel: 'm1', sheet: 'mail', side: {}, work: {}, d: { mail: { people: [], to: [] } }, mail: { rcpts: [], err: '' } };",
             'const drawn = []; let answer = async () => ({}); const flush = async () => {}; const showMailNote = () => {};',
             'const renderRcpts = () => drawn.push(S.mail.loading); const call = (cmd, a) => answer(cmd, a);',
-            next(line for line in self.src.splitlines() if line.startswith('const peopleQueued')),
+            *js_consts(self.src, 'aiBusy', 'sideClicks', 'sideChanges'),
             js_function(self.src, 'function rcptsOf'), js_function(self.src, 'async function loadRcpts'),
             js_function(self.src, 'function shortName'),
             f'(async () => {{ {script} }})();'])
@@ -5081,21 +5182,29 @@ class MailRecipients(unittest.TestCase):
 
     def test_it_waits_for_a_change_under_people_still_on_its_way(self):
         out = self.run_js("""
-          S.peopleBusy = true; let asked = null;
-          answer = async () => { asked = S.peopleBusy; return { people: [], to: [] }; };
-          setTimeout(() => { S.peopleBusy = false; }, 120);
+          S.side.m1 = { now: [{ kind: 'leave', name: 'Kai' }], waits: [] }; let asked = null, said = false;
+          answer = async () => { asked = !!S.side.m1; return { people: [], to: [] }; };
+          setTimeout(() => { said = !!S.mail.queued; delete S.side.m1; }, 120);
           await loadRcpts();
-          console.log(JSON.stringify(asked));""")
+          console.log(JSON.stringify({ asked, said }));""")
+        self.assertEqual(out, {'asked': False, 'said': False})            # nothing about the AI: it is not at work
+
+    def test_a_guess_confirmed_meanwhile_does_not_hold_the_mail(self):
+        out = self.run_js("""
+          S.side.m1 = { now: [{ kind: 'confirm', card: { label: 'x' } }], waits: [{ kind: 'skip', card: { label: 'y' } }] };
+          await loadRcpts();
+          console.log(JSON.stringify(S.mail.loading));""")
         self.assertIs(out, False)
 
     def test_it_waits_for_a_voice_named_while_the_ai_works(self):
         out = self.run_js("""
-          S.peopleLater.m1 = { B: 'Mia' }; let asked = null; let said = false;
-          answer = async () => { asked = Object.keys(S.peopleLater.m1).length; return { people: [], to: [] }; };
-          setTimeout(() => { said = S.mail.queued; delete S.peopleLater.m1.B; }, 120);
+          S.work.m1 = { now: { text: 'x' }, waits: [] };
+          S.side.m1 = { now: [], waits: [{ kind: 'speaker', group: 'B', name: 'Mia' }] }; let asked = null, said = false;
+          answer = async () => { asked = !!S.side.m1; return { people: [], to: [] }; };
+          setTimeout(() => { said = S.mail.queued; delete S.side.m1; }, 120);
           await loadRcpts();
           console.log(JSON.stringify({ asked, said, after: S.mail.queued }));""")
-        self.assertEqual(out, {'asked': 0, 'said': True, 'after': False})
+        self.assertEqual(out, {'asked': False, 'said': True, 'after': False})
 
     def run_dom(self, script: str):
         """The sheet's own functions on stand-in elements: what each one shows, and what a click on it does."""
@@ -5206,20 +5315,159 @@ class QuietList(unittest.TestCase):
         self.assertNotIn('.ptag.p0 { background', css)
 
 
-class NameWhileTheAiWrites(unittest.TestCase):
-    """人員: a voice can be named while the AI rewrites the minutes (Vin 2026-10-28: 選人那邊卡卡的). The name shows at
-    once and goes in after the rewrite, one name after another in the order they were picked."""
+class SidePanelClicks(unittest.TestCase):
+    """待處理 and 人員: a click shows at once and is saved in the background, the ones made meanwhile together (Vin
+    2026-12-26: 點下去之後都會 lag 一下，要等他一項項處理). A name picked while the AI rewrites goes in after it (10-28)."""
     src = (WINDOW / 'app.js').read_text(encoding='utf-8')
 
-    def test_the_pick_stays_open_while_the_ai_writes(self):
-        people = js_function(self.src, 'function peopleHTML')
-        self.assertIn('const pickBusy = S.peopleBusy || S.busy;', people)
-        self.assertIn("pickBusy ? ' disabled' : ''", people)
-        self.assertIn("t('people_after_ai', aiName())", people)
-        choose = self.src[self.src.index('const choose = (g, name)'):]
-        self.assertIn('else if (aiBusy() || peopleQueued()) nameLater(g, name);', choose[:400])
-        strings = (WINDOW / 'strings.js').read_text(encoding='utf-8')
-        self.assertEqual(strings.count('people_after_ai:'), 2)
+    def run_js(self, script: str):
+        """The panel's own functions with a stand-in server: each call takes 30 ms and answers with `reply`."""
+        if not shutil.which('node'):
+            self.skipTest('node is not installed')
+        code = '\n'.join([
+            "const S = { sel: 'm1', side: {}, work: {}, sideAt: 0, editSeq: 0, railLate: false, d: { todo: [{ label: 'owner', anchor: 'plan A' },",
+            "  { label: 'owner', anchor: 'plan B' }], check: [{ label: 'one' }, { label: 'two' }, { label: 'three' }],",
+            "  voices: [{ group: 'A', minutes: 9 }, { group: 'B', minutes: 5 }, { group: 'C', minutes: 2 }], voices_off: [],",
+            "  people: ['Amy', 'Kai', 'Leo'], silent: ['Amy', 'Kai', 'Leo'] } };",
+            'const sent = [], alerts = [], drawn = []; let open = 0, most = 0, held = false; let reply = () => ({});',
+            'const wait = (ms) => new Promise((ok) => setTimeout(ok, ms));',
+            'const call = async (cmd, a) => { open++; most = Math.max(most, open); sent.push([cmd, a.id, a.items]);',
+            '  try { await wait(30); return reply(a.items, sent.length); } finally { open--; } };',
+            "const $ = () => held; const show = () => { const n = sideNow(); return { todo: n.todo.map((x) => x.anchor), check: n.check.map((x) => x.label),",
+            "  voices: n.voices.map((v) => v.group).join(''), off: n.off.map((v) => v.group).join(''), names: n.names, silent: n.silent, people: n.people }; };",
+            'const renderRail = () => { S.railLate = false; drawn.push(show()); }; const renderFoot = () => {};',
+            'const showAlert = (m) => alerts.push(m); const peopleDone = (r) => { Object.assign(S.d, r); railNews(); };',
+            *js_consts(self.src, 'aiBusy', 'sideClicks', 'sideChanges', 'clickOut'),
+            *(js_function(self.src, f'{n}(') for n in ('function railNews', 'function sideClick', 'async function saveSide', 'function sideNow')),
+            f'(async () => {{ {script} }})();'])
+        return json.loads(subprocess.run(['node', '-e', code], capture_output=True, text=True, check=True, timeout=10).stdout)
+
+    def test_a_click_shows_at_once_and_the_ones_meanwhile_go_together(self):
+        out = self.run_js("""
+          const [one, two, three] = S.d.check;
+          reply = (items, n) => ({ check: n === 1 ? [two, three] : [], todo: n === 1 ? S.d.todo : [S.d.todo[0]] });
+          sideClick({ kind: 'confirm', card: one }); const first = [show().check, sent.length];
+          sideClick({ kind: 'skip', card: two }); sideClick({ kind: 'blank', card: S.d.todo[1] }); sideClick({ kind: 'confirm', card: three });
+          const all = [show().check, show().todo, sent.length];
+          await wait(45); const between = show().check;              // the first is saved: the others stay off
+          await wait(60);
+          console.log(JSON.stringify({ first, all, between, end: show(), sent, most, left: S.side, alerts }));""")
+        self.assertEqual(out['first'], [['two', 'three'], 1])
+        self.assertEqual(out['all'], [[], ['plan A'], 1])
+        self.assertEqual(out['between'], [])
+        self.assertEqual((out['end']['check'], out['end']['todo'], out['left'], out['alerts'], out['most']), ([], ['plan A'], {}, [], 1))
+        self.assertEqual(out['sent'], [
+            ['side', 'm1', [{'kind': 'confirm', 'item': 'one', 'anchor': ''}]],
+            ['side', 'm1', [{'kind': 'skip', 'item': 'two', 'anchor': ''}, {'kind': 'blank', 'item': 'owner', 'anchor': 'plan B'},
+                            {'kind': 'confirm', 'item': 'three', 'anchor': ''}]]])
+
+    def test_one_that_could_not_be_saved_is_back_in_its_place_and_says_why(self):
+        out = self.run_js("""
+          const [one, two, three] = S.d.check;
+          reply = () => ({ failed: ['no such voice', 'no such voice'], check: [two, three] });
+          sideClick({ kind: 'confirm', card: one }); await wait(45); const some = [show().check, [...alerts]];
+          reply = () => { throw new Error('try again'); };
+          sideClick({ kind: 'confirm', card: two }); sideClick({ kind: 'skip', card: three }); const gone = show().check;
+          await wait(80);
+          console.log(JSON.stringify({ some, gone, back: show().check, alerts, n: sent.length }));""")
+        self.assertEqual(out['some'], [['two', 'three'], ['no such voice']])
+        self.assertEqual((out['gone'], out['back']), ([], ['two', 'three']))
+        self.assertEqual((out['alerts'], out['n']), (['no such voice', 'try again', 'try again'], 3))
+
+    def test_people_and_voices_change_at_once(self):
+        out = self.run_js("""
+          sideClick({ kind: 'speaker', group: 'B', name: 'Kai' }); const named = show();
+          sideClick({ kind: 'leave', name: 'Amy' }); const left = show();
+          sideClick({ kind: 'drop', group: 'A' }); const off = show();
+          sideClick({ kind: 'back', group: 'A' }); const back = show();
+          sideClick({ kind: 'leaveAll' });
+          console.log(JSON.stringify({ named, left, off, back, all: show(), raw: S.d.silent }));""")
+        self.assertEqual((out['named']['names'], out['named']['silent']), ({'B': 'Kai'}, ['Amy', 'Leo']))
+        self.assertEqual((out['left']['silent'], out['left']['people']), (['Leo'], ['Kai', 'Leo']))
+        self.assertEqual((out['off']['voices'], out['off']['off']), ('BC', 'A'))
+        self.assertEqual((out['back']['voices'], out['back']['off']), ('ABC', ''))      # where it was: most talk first
+        self.assertEqual((out['all']['silent'], out['all']['people']), ([], ['Kai']))
+        self.assertEqual(out['raw'], ['Amy', 'Kai', 'Leo'])                             # as the server last sent it
+
+    def test_a_voice_named_again_sends_only_its_last_name(self):
+        out = self.run_js("""
+          for (const [group, name] of [['A', 'Leo'], ['B', 'Mia'], ['B', 'Lily'], ['A', 'Kai']]) sideClick({ kind: 'speaker', group, name });
+          const names = show().names; await wait(90);
+          console.log(JSON.stringify({ names, sent: sent.map((x) => x[2].map((c) => c.group + '=' + c.name)) }));""")
+        self.assertEqual(out['names'], {'A': 'Kai', 'B': 'Lily'})
+        self.assertEqual(out['sent'], [['A=Leo'], ['B=Lily', 'A=Kai']])   # Mia never went: not remembered, not listed
+
+    def test_a_correction_on_its_way_keeps_its_card_off(self):
+        out = self.run_js("""
+          S.work.m1 = { now: { card: S.d.check[0] }, waits: [{ text: 'x' }, { card: S.d.check[2] }] };
+          const going = show().check; S.work.m1.now = null; const failed = show().check;
+          console.log(JSON.stringify([going, failed]));""")
+        self.assertEqual(out, [['two'], ['one', 'two']])
+
+    def test_another_meeting_opened_meanwhile_is_left_alone(self):
+        out = self.run_js("""
+          reply = () => ({ check: [], failed: ['not saved'] });
+          sideClick({ kind: 'confirm', card: S.d.check[0] }); sideClick({ kind: 'confirm', card: S.d.check[1] });
+          S.sel = 'm2'; S.d = { check: [{ label: 'other' }] }; await wait(90);
+          console.log(JSON.stringify({ check: show().check, ids: sent.map((x) => x[1]), left: S.side, alerts }));""")
+        self.assertEqual(out, {'check': ['other'], 'ids': ['m1', 'm1'], 'left': {}, 'alerts': ['not saved', 'not saved']})
+
+    def test_an_answer_does_not_draw_under_the_users_hands(self):
+        out = self.run_js("""
+          const tries = [];
+          for (const [k, v] of [['pickOpen', 'A'], ['fixing', 'one'], ['held', true]]) {
+            if (k === 'held') held = v; else S[k] = v;
+            S.fixFocus = k === 'fixing'; drawn.length = 0; railNews(); tries.push([drawn.length, S.railLate]);
+            held = false; S[k] = ''; S.fixFocus = false;
+          }
+          railNews(); tries.push([drawn.length, S.railLate]);
+          console.log(JSON.stringify(tries));""")
+        self.assertEqual(out, [[0, True], [0, True], [0, True], [1, False]])
+
+    def test_the_second_half_of_a_double_click_is_not_for_the_next_card(self):
+        at = self.src.index("document.addEventListener('click', (e) => {\n  if (Date.now() - S.sideAt")
+        listener = self.src[at:self.src.index('}, true);', at) + len('}, true);')]
+        out = self.run_js(f"""
+          let heard = null; const document = {{ addEventListener: (k, f, early) => {{ if (early) heard = f; }} }}; {listener}
+          const click = (inside) => {{ let stopped = false; heard({{ target: {{ closest: () => inside }},
+            stopPropagation() {{ stopped = true; }}, preventDefault() {{}} }}); return stopped; }};
+          const before = click(true); sideClick({{ kind: 'confirm', card: S.d.check[0] }});
+          const right = click(true), elsewhere = click(false); S.sideAt -= 300;
+          console.log(JSON.stringify([before, right, elsewhere, click(true)]));""")
+        self.assertEqual(out, [False, True, False, False])
+
+    def test_nothing_in_the_panel_waits_or_is_switched_off(self):
+        for name in ('renderDocsRail', 'peopleHTML', 'silentHTML', 'offHTML', 'renderRemoveSilent', 'wirePeople'):
+            text = js_function(self.src, f'function {name}(')
+            self.assertNotIn(' disabled', text, name)
+            self.assertNotIn('await ', text, name)
+        self.assertIn("t('people_after_ai', aiName())", js_function(self.src, 'function peopleHTML('))
+        self.assertEqual((WINDOW / 'strings.js').read_text(encoding='utf-8').count('people_after_ai:'), 2)
+
+    def test_the_window_the_app_and_the_scripts_know_the_same_clicks(self):
+        kinds = minutes_app.CARD_CLICKS | minutes_app.PEOPLE_CLICKS
+        self.assertEqual(set(re.findall(r"sideClick\(\{ kind: '(\w+)'", self.src)), kinds)
+        swift = (WINDOW.parent / 'MeetingRecorder.swift').read_text(encoding='utf-8')
+        passed = js_function(swift, 'func sideClicks(')
+        self.assertEqual({k for line in re.findall(r'case (".+):', passed) for k in re.findall(r'"(\w+)"', line)}, kinds)
+        self.assertIn('app(["side", dir.path, json], done)', swift)
+
+    def test_the_closing_window_leaves_what_was_not_sent_yet(self):
+        closing = js_function(self.src, 'window.beforeClose = async')
+        out = self.run_js(f"""
+          const window = {{}}; const flush = async () => {{}}; const docsMode = () => false; const learnLater = () => {{}};
+          const refsOut = (r) => r; {closing};
+          sideClick({{ kind: 'confirm', card: S.d.check[0] }}); sideClick({{ kind: 'skip', card: S.d.check[1] }});
+          sideClick({{ kind: 'leave', name: 'Amy' }});
+          S.work.m1 = {{ now: {{ text: 'on it' }}, waits: [{{ text: 'next', pics: [], refs: [] }}] }};
+          S.work.m2 = {{ now: null, waits: [{{ correct: {{ label: 'x', value: 'y' }} }}] }};
+          await window.beforeClose(); await wait(60);
+          console.log(JSON.stringify(sent));""")
+        self.assertEqual(out[0], ['side', 'm1', [{'kind': 'confirm', 'item': 'one', 'anchor': ''}]])
+        self.assertEqual(out[1:], [
+            ['askMany', 'm1', [{'kind': 'skip', 'item': 'two', 'anchor': ''}, {'kind': 'leave', 'name': 'Amy'},
+                               {'kind': 'ask', 'text': 'next', 'pictures': [], 'refs': []}]],
+            ['askMany', 'm2', [{'kind': 'correct', 'item': 'x', 'text': 'y'}]]])
 
     def test_a_name_sent_during_a_rewrite_waits_for_it(self):
         import fcntl
@@ -5236,59 +5484,79 @@ class NameWhileTheAiWrites(unittest.TestCase):
         self.assertGreaterEqual(time.time() - began, 0.7)
         turn.close()
         shutil.rmtree(folder)
+        self.assertIn('side', minutes_app.CHANGES)
 
-    def run_picks(self, script: str) -> dict:
-        """nameLater and sendLater from app.js with a stand-in server that answers each name after a while."""
-        if not shutil.which('node'):
-            self.skipTest('node is not installed')
-        code = '\n'.join([
-            "const S = { sel: 'm1', peopleLater: {}, peopleSending: {}, editSeq: 0 };",
-            'const sent = [], done = [], alerts = []; let open = 0, most = 0;',
-            'const call = (cmd, a) => { open++; most = Math.max(most, open); sent.push(`${a.group}=${a.name}`);',
-            "  return new Promise((ok, no) => setTimeout(() => { open--; a.name === 'Bad' ? no(new Error('busy'))",
-            '    : ok({ voices: [a.group] }); }, 30)); };',
-            'const peopleDone = (r) => done.push(r.voices[0]); const renderRail = () => {};',
-            'const showAlert = (m) => alerts.push(m);',
-            next(line for line in self.src.splitlines() if line.startswith('const peopleQueued')),
-            js_function(self.src, 'function nameLater'),
-            js_function(self.src, 'async function sendLater'),
-            js_function(self.src, 'function namesLeft'),
-            'let snap = null;', script,
-            'const end = setInterval(() => { if (!peopleQueued(\'m1\')) { clearInterval(end);',
-            '  console.log(JSON.stringify({ sent, done, alerts, most, left: S.peopleLater, snap })); } }, 5);',
-        ])
-        return json.loads(subprocess.run(['node', '-e', code], capture_output=True, text=True, check=True, timeout=10).stdout)
 
-    def test_the_names_go_in_one_after_another(self):
-        out = self.run_picks("nameLater('B', 'Mia'); nameLater('A', 'Leo'); nameLater('C', 'Bad'); nameLater('A', 'Leo');")
-        self.assertEqual(out, {'sent': ['B=Mia', 'A=Leo', 'C=Bad'], 'done': ['B', 'A'], 'alerts': ['busy'], 'most': 1,
-                               'left': {}, 'snap': None})
+class SavedTogether(unittest.TestCase):
+    """The side panel's clicks as the scripts save them: in order, and to the Doc once."""
+    job = Flows.job
 
-    def test_a_voice_named_again_sends_only_its_last_name(self):
-        out = self.run_picks("nameLater('A', 'Leo'); nameLater('B', 'Mia'); nameLater('B', 'Lily');")
-        self.assertEqual(out['sent'], ['A=Leo', 'B=Lily'])           # Mia never went: not remembered, not listed
-        out = self.run_picks("nameLater('B', 'Mia'); nameLater('B', 'Lily'); nameLater('B', 'Mia');")
-        self.assertEqual(out['sent'], ['B=Mia'])                     # back to the name on its way: nothing more
-        out = self.run_picks("nameLater('B', 'Mia'); setTimeout(() => nameLater('B', 'Lily'), 10);")
-        self.assertEqual(out['sent'], ['B=Mia', 'B=Lily'])           # changed while Mia went: Lily follows
+    def setUp(self):
+        MeetingPeople.setUp(self)
+        self.sent = []
+        ds.push = lambda doc_id, base, new: (self.sent.append(new), (ds.Plan([{'x': 1}], [], []), fake_doc(new), True))[1]
+        self.saved_connect = minutes_app.connect
+        minutes_app.connect = lambda: 'OFFLINE'
+        data = json.loads((self.job_dir / '講者.json').read_text(encoding='utf-8'))
+        data['groups']['C'] = {'name': '', 'seconds': 40, 'sample': [5, 7]}
+        (self.job_dir / '講者.json').write_text(json.dumps(data, ensure_ascii=False), encoding='utf-8')
+        r = json.loads((self.job_dir / 'result.json').read_text(encoding='utf-8'))
+        r['check'] = ['講者 B 推測是 Kai', '講者 C 只有附和，未列與會', '「HOWAN PASS」推測是台灣 PASS']
+        (self.job_dir / 'result.json').write_text(json.dumps(r, ensure_ascii=False), encoding='utf-8')
 
-    def test_the_names_not_sent_go_with_the_window_closing(self):
-        out = self.run_picks("nameLater('A', 'Leo'); nameLater('B', 'Mia'); nameLater('A', 'Kai'); snap = namesLeft('m1');")
-        self.assertEqual(out['snap'], [{'kind': 'speaker', 'group': 'A', 'name': 'Kai'},    # Leo is on its way already
-                                       {'kind': 'speaker', 'group': 'B', 'name': 'Mia'}])
-        src = js_function(self.src, 'window.beforeClose = async')
-        self.assertIn('namesLeft(id).concat(', src)
+    def tearDown(self):
+        minutes_app.connect = self.saved_connect
+        MeetingPeople.tearDown(self)
+
+    def side(self, *clicks) -> dict:
+        minutes_app.cmd_side(self.job(), json.dumps(clicks, ensure_ascii=False))
+        return self.outs[-1]
+
+    def test_clicks_of_every_kind_reach_the_doc_once(self):
+        blank = minutes_app.todo_items(self.job(), self.job().md)[0]
+        out = self.side({'kind': 'speaker', 'group': 'B', 'name': 'Mia'}, {'kind': 'leave', 'name': 'Leo'},
+                        {'kind': 'drop', 'group': 'C'}, {'kind': 'skip', 'item': '「HOWAN PASS」推測是台灣 PASS'},
+                        {'kind': 'blank', 'item': blank['label'], 'anchor': blank['anchor']})
+        md = self.md_path.read_text(encoding='utf-8')
+        self.assertEqual(self.sent, [md])
+        self.assertIn('Mia 說明：', md)
+        self.assertIn('與會人員：Amy、Kai、Mia', md)
+        self.assertNotIn(blank['label'], [i['label'] for i in out['todo']])
+        self.assertEqual((out['check'], out['failed'], out['silent']), ([], [], ['Amy', 'Kai']))
+        self.assertEqual([v['group'] for v in out['voices']], ['A', 'B'])
+        self.assertEqual([(v['group'], v['minutes'], v['sample']) for v in out['voices_off']], [('C', 1, [5, 7])])
+        self.assertIn('html', out)
+
+    def test_everyone_silent_is_the_ones_left_after_the_names_before_it(self):
+        out = self.side({'kind': 'speaker', 'group': 'B', 'name': 'Amy'}, {'kind': 'leaveAll'})
+        self.assertEqual((out['people'], out['silent'], len(self.sent)), (['Amy'], [], 1))
+
+    def test_one_that_cannot_be_done_leaves_the_others(self):
+        out = self.side({'kind': 'drop', 'group': 'Z'}, {'kind': 'speaker', 'group': 'B', 'name': 'Mia'})
+        self.assertEqual(len(out['failed']), 1)
+        self.assertIn('Mia 說明：', self.md_path.read_text(encoding='utf-8'))
+
+    def test_only_a_card_taken_off_sends_nothing_to_the_doc(self):
+        out = self.side({'kind': 'confirm', 'item': '「HOWAN PASS」推測是台灣 PASS'})
+        self.assertEqual((self.sent, [x['kind'] for x in out['learned']]), ([], ['term']))
+        self.assertNotIn('html', out)
+        self.assertNotIn('transcript', out)                                # the voices did not change
+
+    def test_what_the_window_could_not_have_sent_is_left_out(self):
+        good = [{'kind': 'leave', 'name': ' Leo '}, {'kind': 'leaveAll'}, {'kind': 'back', 'group': 'C'}]
+        bad = ['x', None, {'kind': 'speaker', 'group': 'b', 'name': 'Zed'}, {'kind': 'speaker', 'group': 'B', 'name': ' '},
+               {'kind': 'drop', 'group': 'AB'}, {'kind': 'confirm'}, {'kind': 'rm'}, {'kind': ['x']}, {'group': 'A'}]
+        self.assertEqual([(x['kind'], x['name'], x['group']) for x in minutes_app.clicks_in(good + bad)],
+                         [('leave', 'Leo', ''), ('leaveAll', '', ''), ('back', '', 'C')])
+        self.assertEqual(minutes_app.clicks_in({'kind': 'leaveAll'}), [])
+        minutes_app.cmd_side(self.job(), 'not json')
+        self.assertEqual((self.outs[-1]['failed'], self.sent), ([], []))
 
     def test_the_server_names_a_voice_left_by_a_closed_window(self):
-        job = Flows.job
-        MeetingPeople.setUp(self)
-        try:
-            minutes_app.cmd_ask_many(job(self), json.dumps([{'kind': 'speaker', 'group': 'B', 'name': 'Mia'},
-                                                            {'kind': 'speaker', 'group': 'b', 'name': 'Zed'}]))
-            self.assertIn('Mia 說明：', self.md_path.read_text(encoding='utf-8'))
-            self.assertNotIn('Zed', self.md_path.read_text(encoding='utf-8'))   # not a voice letter
-        finally:
-            MeetingPeople.tearDown(self)
+        minutes_app.cmd_ask_many(self.job(), json.dumps([{'kind': 'speaker', 'group': 'B', 'name': 'Mia'},
+                                                         {'kind': 'speaker', 'group': 'b', 'name': 'Zed'}]))
+        self.assertIn('Mia 說明：', self.md_path.read_text(encoding='utf-8'))
+        self.assertNotIn('Zed', self.md_path.read_text(encoding='utf-8'))   # not a voice letter
 
 
 class Charts(unittest.TestCase):

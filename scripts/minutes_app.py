@@ -87,7 +87,7 @@ import briefs  # noqa: E402
 import doc_sync  # noqa: E402
 import scores  # noqa: E402
 import speakers  # noqa: E402
-from briefs import add_name, name_keys, same_name  # noqa: E402
+from briefs import add_name, name_keys, nfc, same_name  # noqa: E402
 from google_setup import CONFIG, owner, sender_name  # noqa: E402
 from i18n import t  # noqa: E402
 from strings import EN, ZH  # noqa: E402
@@ -201,6 +201,7 @@ class Job:
     def write_md(self, text: str):
         if not self.md_path:
             sys.exit(NO_FILE)
+        speakers.keep_spots(self.dir, self.md, text)
         tmp = self.md_path.with_suffix('.tmp')
         tmp.write_text(text, encoding='utf-8')
         tmp.replace(self.md_path)
@@ -708,6 +709,7 @@ def todo_items(job: Job, md: str) -> list[dict]:
         units.append(unit)
         where.setdefault(unit, section)
     units = list(dict.fromkeys(units))
+    row = lambda words: speakers.by_letter(job.dir, words)            # noqa: E731  the same after a voice is named
     items, matched = [], set()
     for raw in job.result.get('todo') or []:
         label, anchor = (raw.get('label', ''), raw.get('line', '')) if isinstance(raw, dict) else (str(raw), '')
@@ -719,12 +721,13 @@ def todo_items(job: Job, md: str) -> list[dict]:
             continue                                 #  were translated); the Doc's own blanks are listed below
         matched.update(hits)
         if any(BLANK in u for u in hits):
-            items.append({'label': label, 'anchor': anchor or label, 'find': find_words(plains, anchor, label)})
+            items.append({'label': label, 'anchor': anchor or label, 'row': row(anchor or label),
+                          'find': find_words(plains, anchor, label)})
     for u in units:                                  # a blank the stored list never named: read it from the Doc,
         if BLANK in u and u not in matched:          #  so its label is in the minutes' current language
             label = blank_label(u, where.get(u, ''))
             if label:
-                items.append({'label': label, 'anchor': label, 'find': find_words(plains, label)})
+                items.append({'label': label, 'anchor': label, 'row': row(label), 'find': find_words(plains, label)})
     return items
 
 
@@ -1066,6 +1069,7 @@ def people_change(job: Job, names: list[str], renames=()) -> dict:
 def change_people(job: Job, action: str, name: str, group: str = '') -> dict:
     """+ 加人 (add), ✕ (remove), 移除全部 (remove_silent: everyone listed who did not speak), or a guess about a voice
     the recording could not tell (add with its letter)."""
+    listed = name.splitlines()                        # with remove_silent: only these, the ones its dialog counted
     name = one_line(name, 30)
     if not name and action != 'remove_silent':
         sys.exit(t('people_no_name'))
@@ -1075,7 +1079,7 @@ def change_people(job: Job, action: str, name: str, group: str = '') -> dict:
     data = read_json(job.dir / MEETING_PEOPLE)
     added = [n for n in data.get('added') or [] if isinstance(n, str)]   # what the user typed in, for the roster
     if action == 'remove_silent':                     # nobody on it has a voice, so no voice gets its letter back
-        gone = silent_people(job)
+        gone = [n for n in silent_people(job) if not listed or nfc(n) in listed]
         names = [n for n in names if not any(same_name(n, g) for g in gone)]
         if not names:                                 # no voice is named yet: everyone looks silent
             sys.exit(t('people_remove_silent_empty'))
@@ -2604,9 +2608,10 @@ def cmd_resolve(job: Job, cid: str):
 def settle_guess(job: Job, label: str, right: bool) -> list[dict]:
     """確認無誤 (right) or 略過 on one of Claude's guesses: its card goes and the minutes stay as they are. Confirmed,
     what was heard wrong is learned and a new person is the project's; skipped, nothing is."""
-    item = next((c for c in check_items(job) if c['label'] == label), None)
+    item = next((c for c in check_items(job) if nfc(c['label']) == label), None)
     if not item:                                     # answered some other way meanwhile
         return []
+    label = item['label']
     job.state.setdefault('confirmed' if right else 'skipped', []).append(label)
     job.log(me(), t('log_confirmed' if right else 'log_skipped', label=label))
     learned = []
@@ -2622,10 +2627,11 @@ def settle_guess(job: Job, label: str, right: bool) -> list[dict]:
     return learned
 
 
-def take_blanks(job: Job, blanks: list[dict], gone: list[str]) -> list[dict]:
+def take_blanks(job: Job, blanks: list[dict], gone: list[str], failed: list[str]) -> list[dict]:
     """略過 on 待補充 items: nobody is going to fill them, so the blanks go from the minutes with the words that ask for
-    them (without_blank); `gone` gets their labels. One filled or gone meanwhile needs nothing. 復原 brings them back,
-    unless it still has a change by Claude to take back: that one stays."""
+    them (without_blank); `gone` gets their labels. One filled meanwhile needs nothing; one whose line got other words
+    is still to fill, so `failed` says it was not found. 復原 brings them back, unless it still has a change by Claude
+    to take back: that one stays."""
     if not job.md_path:
         sys.exit(NO_FILE)
     learned = cmd_learn(job)
@@ -2636,13 +2642,18 @@ def take_blanks(job: Job, blanks: list[dict], gone: list[str]) -> list[dict]:
         except SystemExit:
             pass
     md = new = job.md
-    taken = []
+    taken, lost = [], []
     for x in blanks:
-        item = next((i for i in todo_items(job, new) if i['label'] == x['item'] and x['anchor'] in ('', i['anchor'])), None)
+        row = speakers.by_letter(job.dir, x['row'])
+        item = next((i for i in todo_items(job, new) if (i['row'] == row if row else nfc(i['label']) == x['item'])), None)
         without = without_blank(new, item['label'], item['anchor']) if item else new
         if without != new:
             new = without
             taken.append(item['label'])
+        elif item or row not in speakers.by_letter(job.dir, '\n'.join(b.plain for b in doc_sync.parse(new)[1])):
+            lost.append(t('quote', text=x['item']))
+    if lost:
+        failed.append(f"{t('check_missing')} {t('list_sep').join(lost)}")
     if not taken:
         return learned
     if job.doc_id and doc_sync.shapes(doc_sync.parse(md)[1]) != doc_sync.shapes(doc_sync.parse(new)[1]):
@@ -2669,10 +2680,10 @@ def clicks_in(items) -> list[dict]:
     """The side panel's clicks among what the window sent; one it could not have sent is left out."""
     clicks = []
     for x in items if isinstance(items, list) else []:
-        x = {k: str(x.get(k) or '') for k in ('kind', 'item', 'anchor', 'group', 'name')} if isinstance(x, dict) else {}
+        x = {k: nfc(str(x.get(k) or '')) for k in ('kind', 'item', 'row', 'group', 'name')} if isinstance(x, dict) else {}
         kind, name = x.get('kind'), x.get('name', '').strip()
         voice = bool(re.fullmatch(r'[A-Z]', x.get('group', '')))
-        if (kind in CARD_CLICKS and x['item'] or kind == 'leaveAll' or kind == 'leave' and name
+        if (kind in CARD_CLICKS and x['item'] or kind in ('leave', 'leaveAll') and name
                 or kind in ('drop', 'back') and voice or kind == 'speaker' and voice and 0 < len(name) <= 30):
             clicks.append({**x, 'name': name})
     return clicks
@@ -2697,7 +2708,7 @@ def side_clicks(job: Job, clicks: list[dict]) -> tuple[dict, list[dict], list[st
     their cards showed. A click that cannot be done is passed over; the last list says why."""
     before, learned, failed, gone = job.md, [], [], []
     blanks = [x for x in clicks if x['kind'] == 'blank']
-    steps = [lambda: take_blanks(job, blanks, gone)] if blanks else []
+    steps = [lambda: take_blanks(job, blanks, gone, failed)] if blanks else []
     steps += [lambda x=x: side_click(job, x) for x in clicks if x['kind'] != 'blank']
     job.holds = True
     for step in steps:
@@ -2705,6 +2716,8 @@ def side_clicks(job: Job, clicks: list[dict]) -> tuple[dict, list[dict], list[st
             learned += step()
         except SystemExit as err:
             failed.append(str(err.code or ''))
+        except Exception as err:                     # one that breaks does not take the others with it
+            failed.append(t('unexpected', err=f'{err.__class__.__name__}: {err}'))
     job.holds = False
     if any(x['kind'] in PEOPLE_CLICKS for x in clicks):
         remember_roster(job)
@@ -2748,10 +2761,11 @@ def cmd_correct(job: Job, label: str, right: str):
     anything else goes to the AI. Once the AI has answered the card goes, also when the minutes had it right
     already; the right word is learned only when the AI wrote it into the minutes. If the AI fails, or writes
     no answer at all, the card stays."""
-    right = one_line(right, 60)
-    item = next((c for c in check_items(job) if c['label'] == label), None)
+    right = one_line(nfc(right), 60)
+    item = next((c for c in check_items(job) if nfc(c['label']) == nfc(label)), None)
     if not item:
         sys.exit(t('check_missing'))
+    label = item['label']
     if not right:
         sys.exit(t('correct_empty'))
     voice = item.get('speaker') or item.get('voice')
@@ -2904,7 +2918,8 @@ def name_voice(job: Job, group: str, name: str) -> dict:
     job.log(me(), t('log_speaker', what=f'{t("speaker")} {group}', who=who), 'speaker')
     project = project_of(job)
     names = meeting_people(job)
-    if before and not same_name(before, who):         # the voice had another name: that one goes, in the minutes too
+    still = [n for g, n in speakers_shown(job).items() if n and g != group]     # one person heard as two voices
+    if before and not any(same_name(before, n) for n in [who, *still]):     # the name it had goes, in the minutes too
         names = [n for n in names if not same_name(n, before) or same_name(n, who)]   # Vin -> 黃建國 keeps 黃建國(Vin(Vinston))
     names = add_name(names, who)
     save_speaker(job, group, who)

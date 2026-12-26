@@ -2425,15 +2425,15 @@ final class ManagerWindow: NSObject, NSWindowDelegate, WKNavigationDelegate, WKU
             let voice = group.range(of: #"^[A-Z]$"#, options: .regularExpression) != nil
             switch kind {
             case "confirm", "skip", "blank":
-                return item.isEmpty ? nil : ["kind": kind, "item": item, "anchor": click["anchor"] as? String ?? ""]
+                return item.isEmpty ? nil : ["kind": kind, "item": item, "row": click["row"] as? String ?? ""]
             case "speaker":
                 return voice && !name.isEmpty && name.count <= 30 ? ["kind": kind, "group": group, "name": name] : nil
             case "drop", "back":
                 return voice ? ["kind": kind, "group": group] : nil
             case "leave":
                 return name.isEmpty ? nil : ["kind": kind, "name": name]
-            case "leaveAll":
-                return ["kind": kind]
+            case "leaveAll":                             // the names its dialog counted, one per line
+                return name.isEmpty ? nil : ["kind": kind, "name": name]
             default:
                 return nil
             }

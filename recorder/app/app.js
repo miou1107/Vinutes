@@ -655,21 +655,28 @@ function learnLater(id) { call('learn', { id }).catch(() => {}); }
 window.beforeClose = async () => {
   await flush();
   // the side panel's clicks not sent yet, and what still waits under 待修改, are done without the window, in order,
-  // after what is on its way now
+  // after what is on its way now: a batch of clicks is waited for, as two that wait for the meeting go in any order
+  const handed = [];
   for (const id of new Set([...Object.keys(S.side), ...Object.keys(S.work)])) {
-    const side = S.side[id] || { waits: [] };
+    const side = S.side[id] || { now: [], waits: [] };
     const w = S.work[id] || { waits: [] };
     const items = side.waits.map(clickOut).concat(w.waits.map((q) => (q.correct ? { kind: 'correct', item: q.correct.label, text: q.correct.value }
       : q.quick ? { kind: 'quick', text: q.quick } : { kind: 'ask', text: q.text, pictures: q.pics.map((x) => x.path),
         refs: refsOut(q.refs) })));
     side.waits = [];
     w.waits = [];
-    if (items.length) call('askMany', { id, items }).catch(() => {});
+    if (!side.now.length) delete S.side[id];
+    if (!w.now) delete S.work[id];
+    const hand = () => { if (items.length) call('askMany', { id, items }).catch(() => {}); };
+    if (items.length && side.now.length) {
+      handed.push(Promise.race([side.sent, new Promise((ok) => setTimeout(ok, 5000))]).catch(() => {}).then(hand));
+    } else hand();
   }
   if (docsMode()) {
     await new Promise((r) => setTimeout(r, 1500));   // Google saves the last words typed into the Doc first
     await refreshDoc(S.sel, true);
   } else if (S.d && S.sel) learnLater(S.sel);
+  await Promise.all(handed);
   return true;
 };
 
@@ -1420,8 +1427,7 @@ function renderDocsRail(el) {
   const people = now.check.filter(voiced);
   const check = now.check.filter((c) => !voiced(c));
   const waiting = todo.length + check.length;
-  const shown = d.speakers || {};
-  const unnamed = now.voices.filter((v) => !(now.names[v.group] || v.name || shown[v.group])).length;   // voices nobody is picked for
+  const unnamed = now.voices.filter((v) => !now.who(v)).length;   // voices nobody is picked for
   const tabs = ['todo', 'people', 'log', ...(d.score ? ['score'] : [])];
   const tab = tabs.includes(S.tab) ? S.tab : (waiting ? 'todo' : unnamed ? 'people' : 'log');
   const pick = (t) => () => { S.railOpen = true; S.tab = t; renderRail(); };
@@ -1502,7 +1508,7 @@ function sideClick(click) {
   q.waits.push(click);
   S.editSeq++;                                     // a refresh already on its way does not have this one
   renderRail(); renderFoot();
-  saveSide(id);
+  runNext(id);
 }
 
 // when a card goes the next one moves under the pointer: the second half of a double click is not meant for it
@@ -1512,26 +1518,26 @@ document.addEventListener('click', (e) => {
 
 async function saveSide(id) {
   const q = S.side[id];
-  if (!q || q.now.length || !q.waits.length) return;
   q.now = q.waits; q.waits = [];
   let r = null, why = '';
   try {
-    r = await call('side', { id, items: q.now.map(clickOut) });
+    q.sent = call('side', { id, items: q.now.map(clickOut) });
+    r = await q.sent;
     why = [...new Set(r.failed || [])].join(' ');
   } catch (e) { why = e.message; }
   q.now = [];
   if (!q.waits.length) delete S.side[id];
   if (S.sel === id && S.d) {                       // what could not be saved is back where it was
-    if (r) peopleDone(r); else railNews();
+    if (r) { peopleDone(r); renderLearned(); } else railNews();
   }
   if (why) showAlert(why);
-  saveSide(id);
+  runNext(id);
 }
 
 const sideClicks = (id = S.sel) => (S.side[id] ? [...S.side[id].now, ...S.side[id].waits] : []);
 // one of them still changes the minutes or who was there (確認無誤 and 略過 on a guess only take the card off)
 const sideChanges = (id = S.sel) => sideClicks(id).some((x) => x.kind !== 'confirm' && x.kind !== 'skip');
-const clickOut = ({ kind, card, group, name }) => (card ? { kind, item: card.label, anchor: card.anchor || '' } : { kind, group, name });
+const clickOut = ({ kind, card, group, name }) => (card ? { kind, item: card.label, row: card.row || '' } : { kind, group, name });
 
 // the side panel's lists with every click and every 修改 already done, saved or not
 function sideNow() {
@@ -1540,17 +1546,19 @@ function sideNow() {
   const now = { todo: [...(d.todo || [])], check: [...(d.check || [])], voices: [...(d.voices || [])],
                 off: [...(d.voices_off || [])], people: [...(d.people || [])], silent: [...(d.silent || [])], names: {} };
   const take = (list, same) => { const i = list.findIndex(same); return i < 0 ? null : list.splice(i, 1)[0]; };
+  now.who = (v) => now.names[v.group] || v.name || (d.speakers || {})[v.group] || '';
   for (const { kind, card, group, name } of sideClicks()) {
-    if (kind === 'blank') take(now.todo, (x) => x.label === card.label && x.anchor === card.anchor);
+    if (kind === 'blank') take(now.todo, (x) => x.label === card.label && x.row === card.row);
     else if (card) take(now.check, (x) => x.label === card.label);
     else if (kind === 'speaker') { now.names[group] = name; take(now.silent, (n) => n === name); }
-    else if (kind === 'leave') { take(now.silent, (n) => n === name); take(now.people, (n) => n === name); }
-    else if (kind === 'leaveAll') { now.people = now.people.filter((n) => !now.silent.includes(n)); now.silent = []; }
+    else if (kind === 'leave' || kind === 'leaveAll') for (const n of name.split('\n')) { take(now.silent, (x) => x === n); take(now.people, (x) => x === n); }
     else {                                         // a voice taken off (drop) or put back
       const [from, to] = kind === 'drop' ? [now.voices, now.off] : [now.off, now.voices];
       const v = take(from, (x) => x.group === group);
       const at = v ? to.findIndex((x) => x.minutes < v.minutes) : -1;      // most talk first, as the server lists them
       if (v) to.splice(at < 0 ? to.length : at, 0, v);
+      const spoke = new Set(now.voices.map(now.who));      // whoever has no voice left did not speak
+      if (v) now.silent = now.people.filter((n) => (now.silent.includes(n) || n === now.who(v)) && !spoke.has(n));
     }
   }
   for (const q of [w.now, ...w.waits]) if (q && q.card) take(now.check, (x) => x.label === q.card.label);
@@ -1562,12 +1570,11 @@ function sideNow() {
 // remembers the voice. The people invited who did not speak are listed under it (Vin 2026-10-17).
 function peopleHTML(guesses, now) {
   const d = S.d;
-  const shown = d.speakers || {};
   if (!now.voices.length) {
     return `${calendarHTML()}<div class="empty">${esc(t('people_no_voices'))}</div>${now.people.length ? `<div class="pmin silent">${esc(t('people_attending', now.people.join(t('list_sep'))))}</div>` : ''}${learnedHTML()}${offHTML(now.off)}`;
   }
   const cards = now.voices.map((v) => {
-    const name = now.names[v.group] || v.name || shown[v.group] || '';
+    const name = now.who(v);
     const playing = S.player.playing && S.peoplePlay === v.group;
     const open = S.pickOpen === v.group;
     const guess = (guesses.find((c) => c.speaker === v.group) || {}).who || '';
@@ -1608,7 +1615,7 @@ function openRemoveSilent() {
 }
 
 function renderRemoveSilent() {
-  const n = sideNow().silent.length;
+  const names = sideNow().silent, n = names.length;
   if (!n) { closeSheet(); return; }
   $('#sheet').innerHTML = `<div class="veil"><div class="sheet confirm" role="alertdialog" aria-label="${esc(t('people_remove_all_title', n))}">
     <h3>${esc(t('people_remove_all_title', n))}</h3>
@@ -1616,7 +1623,7 @@ function renderRemoveSilent() {
       <button class="btn danger-fill" id="rmsGo">${esc(t('remove'))}</button></div>
   </div></div>`;
   $('#rmsCancel').addEventListener('click', closeSheet);
-  $('#rmsGo').addEventListener('click', () => { closeSheet(); sideClick({ kind: 'leaveAll' }); });
+  $('#rmsGo').addEventListener('click', () => { closeSheet(); sideClick({ kind: 'leaveAll', name: names.join('\n') }); });
   $('#rmsCancel').focus();
 }
 
@@ -1660,7 +1667,7 @@ function wirePeople(el, voices) {
     const v = voices.find((x) => x.group === b.dataset.g);
     if (!v) return;
     clearTimeout(S.peopleStop);
-    if (S.player.playing && S.peoplePlay === v.group) { audio('pause', { at: S.player.pos }); setTimeout(renderRail, 300); return; }
+    if (S.player.playing && S.peoplePlay === v.group) { audio('pause', { at: S.player.pos }); setTimeout(railNews, 300); return; }
     audio('play', { at: v.sample[0] }, true);
     S.peoplePlay = v.group;
     // the stretch of this voice, then it stops: what follows may be someone else
@@ -1668,9 +1675,9 @@ function wirePeople(el, voices) {
     S.peopleStop = setTimeout(() => {
       if (S.player.playing && S.peoplePlay === v.group) audio('pause', { at: S.player.pos }, true);
       S.peoplePlay = null;
-      renderRail();
+      railNews();
     }, long);
-    setTimeout(renderRail, 600);
+    setTimeout(railNews, 600);
   }));
   el.querySelectorAll('.pick').forEach((b) => b.addEventListener('click', (e) => {
     e.stopPropagation();
@@ -2273,15 +2280,24 @@ function ask(text, quick, extra = {}) {
 // a request as the user sees it: the sentence, the quick button's name, or the correction
 function asked(q) { return q.quick ? t(`quick_${q.quick}`) : q.text; }
 
-async function runNext(id) {
+// One thing at a time per meeting, and what ends calls this again: first what was clicked in the side panel, as it is
+// about the cards on screen (the AI may give their lines other words), then the next sentence
+function runNext(id) {
+  const side = S.side[id], w = S.work[id];
+  if ((side && side.now.length) || (w && w.now)) return;
+  if (side) saveSide(id);
+  else if (w && w.waits.length) askNext(id);
+}
+
+async function askNext(id) {
   const w = S.work[id];
-  if (!w || w.now || !w.waits.length || (S.sel === id && (S.busy || S.sending))) return;
   if (S.sel === id) {                              // the user's own typing goes in before the AI starts
+    if (S.busy || S.sending) return;
     S.sending = true;
     try {
       if (!(await savedFirst())) return renderLearned();   // the edits did not save: what was sent stays waiting
     } finally { S.sending = false; }
-    if (w.now || !w.waits.length) return;
+    if (S.side[id] || w.now || !w.waits.length) return runNext(id);   // clicked meanwhile: that goes first
   }
   const q = w.now = w.waits.shift();
   if (S.sel === id) {
@@ -2317,6 +2333,7 @@ async function undoLast() {
   if (!(await savedFirst())) return;
   S.busy = true; S.editSeq++; if (docEl()) docEl().contentEditable = 'false'; renderAsk();
   try {
+    while (S.side[id]) await new Promise((ok) => setTimeout(ok, 50));   // what was clicked before it is saved first
     const r = await call('undo', { id });
     if (S.sel !== id || !S.d) return;
     S.said = ''; S.canUndo = false;

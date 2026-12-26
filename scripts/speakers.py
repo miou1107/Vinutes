@@ -743,13 +743,16 @@ def own_places(md: str, group_key: str, name: str, names: dict, spots: dict, oth
     return at
 
 
-def name_voice(job: Path, md: str, group_key: str, before: str, after: str, others=(), guess: bool = False) -> str:
+def name_voice(job: Path, md: str, group_key: str, before: str, after: str, others=(), guess: bool = False,
+               off: dict | None = None) -> str:
     """The minutes with a voice called `after` where it was 講者 X or `before`; remembered in 人員.json. Only the
-    voice's own places change: its letter and own_places(). `guess`: the AI's name for it, not the user's."""
+    voice's own places change: its letter and own_places(). `guess`: the AI's name for it, not the user's. `off`: the
+    voices taken off with the names they had, whose places move along too."""
     data = _people_file(job)
     names = {g: n for g, n in (data.get('speakers') or {}).items() if isinstance(n, str)}
     spots = data.get('spots') if isinstance(data.get('spots'), dict) else {}
-    others_at = {g: _found(md, n, spots.get(g)) for g, n in names.items() if g != group_key}
+    named = {**(off or {}), **names}
+    others_at = {g: _found(md, n, spots.get(g)) for g, n in named.items() if g != group_key}
     edits = [(m.start(), m.end()) for m in letter(group_key).finditer(md)]
     if before and before != after:
         edits += [(i, i + len(before)) for i in own_places(md, group_key, before, names, spots, others)]
@@ -765,8 +768,8 @@ def name_voice(job: Path, md: str, group_key: str, before: str, after: str, othe
     moved = lambda i: i + sum(d for end, d in shift if end <= i)   # noqa: E731
     unnamed = bool(letter(group_key).fullmatch(after))
     was = spots.get(group_key, [])
-    spots = {g: [_spot(new, moved(i), len(names[g])) for i in others_at.get(g, [])] or at
-             for g, at in spots.items() if g != group_key}    # also of a voice taken off, for when it is put back
+    spots = {g: [_spot(new, moved(i), len(named[g])) for i in others_at.get(g, [])] or at
+             for g, at in spots.items() if g != group_key}
     if unnamed:                                       # back to 講者 X: nothing left to remember for this voice
         names.pop(group_key, None)
     elif after:

@@ -170,6 +170,7 @@ class Job:
         self.state_file = self.dir / '同步.json'
         self.state = read_json(self.state_file)
         self.holds = False                            # push_edit keeps what it is given here for now (side_clicks)
+        self.named_in: str | None = None              # the minutes speakers.name_voice() has just made, not yet the file's
 
     @property
     def id(self) -> str:
@@ -199,14 +200,19 @@ class Job:
     def md(self) -> str:
         return self.md_path.read_text(encoding='utf-8') if self.md_path else ''
 
+    @property
+    def names_off(self) -> dict:
+        """The voices taken off, with the names they had: they may be put back."""
+        return {g: x['name'] for g, x in (self.state.get('voices_off') or {}).items() if isinstance(x, dict) and x.get('name')}
+
     def write_md(self, text: str):
         if not self.md_path:
             sys.exit(NO_FILE)
-        off = {g: x.get('name') for g, x in (self.state.get('voices_off') or {}).items() if isinstance(x, dict)}
-        speakers.keep_spots(self.dir, self.md, text, off)
+        speakers.keep_spots(self.dir, self.md if self.named_in is None else self.named_in, text, self.names_off)
         tmp = self.md_path.with_suffix('.tmp')
         tmp.write_text(text, encoding='utf-8')
         tmp.replace(self.md_path)
+        self.named_in = None
 
     @property
     def synced_md(self) -> str:
@@ -798,13 +804,16 @@ CLAUSE_ENDS, SENTENCE_ENDS = '；;，,。.', '。.'
 LEAD = re.compile(r'^\s*(?:(?:[-*+]|\d+[.)])\s+|#+\s+)?')     # a list mark or heading, never the ** of bold
 
 
+ESCAPED_BLANK = re.compile(r'\\?\[\\?_\\?_\\?\]')          # \[\_\_\] reads the same
+
+
 def without_blank(md: str, at: list[tuple[int, int]]) -> str:
     """The minutes with the blanks on some lines taken out (略過); `at`: the first and the last line of each place. A
     blank goes with the words around it up to the next ；，。 (「；時程 [__]」), a line left with nothing goes, and a table
     cell left with nothing stays as an empty cell. Every blank of a line goes, as its card stands for the line."""
     lines = md.split('\n')
     for i in sorted({i for first, last in at for i in range(first, last + 1)}, reverse=True):
-        body = lines[i]
+        body = ESCAPED_BLANK.sub(BLANK, lines[i])
         while body is not None and BLANK in body:
             body = clause_out(body, body.find(BLANK))
         lines[i:i + 1] = [] if body is None else [body]
@@ -1084,11 +1093,11 @@ def people_change(job: Job, names: list[str], renames=()) -> dict:
     save_meeting_people(job, names)
     result = fresh()
     if job.md_path and not job.missing:
-        was = job.md
-        new_md = with_people(job, was, names)
+        was = new_md = job.md
         others = names + known_people()
         for group, before, after in renames:
-            new_md = speakers.name_voice(job.dir, new_md, group, before, after, others)
+            job.named_in = new_md = speakers.name_voice(job.dir, new_md, group, before, after, others, off=job.names_off)
+        new_md = with_people(job, new_md, names)      # last: a name may stand right above that line
         if new_md != was:
             result = push_edit(job, new_md)
             relearn(job, was, new_md)                 # the app's own edit: not the user's wording, nothing to learn (issue 27)

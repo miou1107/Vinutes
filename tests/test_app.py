@@ -29,6 +29,7 @@ import minutes_app  # noqa: E402
 import minutes_html  # noqa: E402
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import docsim  # noqa: E402
+import unicodedata
 
 EXAMPLE = (Path(__file__).resolve().parent.parent / 'references' / 'example-minutes.md').read_text(encoding='utf-8')
 
@@ -1299,7 +1300,7 @@ class SkipBlankFlow(Flows):
         return minutes_app.todo_items(self.job(), self.md())
 
     def skip(self, *items, **more):
-        clicks = [{'kind': 'blank', 'item': i['label'], 'anchor': i['anchor']} for i in items]
+        clicks = [{'kind': 'blank', 'item': i['label'], 'row': i.get('row', i['anchor'])} for i in items]
         minutes_app.cmd_side(self.job(), json.dumps(clicks, ensure_ascii=False))
         return self.outs[-1]
 
@@ -1317,9 +1318,18 @@ class SkipBlankFlow(Flows):
         minutes_app.cmd_undo(self.job())
         self.assertEqual(self.md(), MINUTES)
 
-    def test_a_blank_filled_or_gone_meanwhile_needs_nothing(self):
+    def test_a_blank_filled_meanwhile_needs_nothing(self):
+        item = self.campaign()
+        filled = MINUTES.replace(minutes_app.BLANK, 'Kai')
+        for path in (self.md_path, *self.job_dir.glob('*.md')):
+            path.write_text(filled, encoding='utf-8')
+        out = self.skip(item)
+        self.assertEqual((out['failed'], self.sent, self.md()), ([], [], filled))
+
+    def test_a_blank_whose_line_is_gone_is_said(self):
         out = self.skip({'label': '沒有這一項', 'anchor': '沒有這一項'})
-        self.assertEqual((out['failed'], self.sent, self.md()), ([], [], MINUTES))
+        self.assertEqual((len(out['failed']), self.sent, self.md()), (1, [], MINUTES))
+        self.assertIn('沒有這一項', out['failed'][0])
         self.assertFalse(out['can_undo'])
         self.assertNotIn('略過', ' '.join(e['text'] for e in self.job().log_entries()))
 
@@ -5325,20 +5335,24 @@ class SidePanelClicks(unittest.TestCase):
         if not shutil.which('node'):
             self.skipTest('node is not installed')
         code = '\n'.join([
-            "const S = { sel: 'm1', side: {}, work: {}, sideAt: 0, editSeq: 0, railLate: false, d: { todo: [{ label: 'owner', anchor: 'plan A' },",
-            "  { label: 'owner', anchor: 'plan B' }], check: [{ label: 'one' }, { label: 'two' }, { label: 'three' }],",
+            "const S = { sel: 'm1', side: {}, work: {}, sideAt: 0, editSeq: 0, railLate: false, d: { todo: [{ label: 'owner', row: 'plan A' },",
+            "  { label: 'owner', row: 'plan B' }], check: [{ label: 'one' }, { label: 'two' }, { label: 'three' }],",
             "  voices: [{ group: 'A', minutes: 9 }, { group: 'B', minutes: 5 }, { group: 'C', minutes: 2 }], voices_off: [],",
             "  people: ['Amy', 'Kai', 'Leo'], silent: ['Amy', 'Kai', 'Leo'] } };",
-            'const sent = [], alerts = [], drawn = []; let open = 0, most = 0, held = false; let reply = () => ({});',
+            'const sent = [], alerts = [], drawn = [], order = [], told = []; let open = 0, most = 0, held = false; let reply = () => ({});',
             'const wait = (ms) => new Promise((ok) => setTimeout(ok, ms));',
-            'const call = async (cmd, a) => { open++; most = Math.max(most, open); sent.push([cmd, a.id, a.items]);',
-            '  try { await wait(30); return reply(a.items, sent.length); } finally { open--; } };',
-            "const $ = () => held; const show = () => { const n = sideNow(); return { todo: n.todo.map((x) => x.anchor), check: n.check.map((x) => x.label),",
+            'const till = async (done) => { while (!done()) await wait(2); }; const saved = () => till(() => !S.side.m1 && !S.work.m1);',
+            'const call = async (cmd, a) => { open++; most = Math.max(most, open); sent.push([cmd, a.id, a.items]); order.push(`${cmd} ${a.id}`);',
+            '  try { await wait(30); return reply(a.items, sent.length); } finally { open--; order.push(`done ${cmd} ${a.id}`); } };',
+            "const $ = () => held; const show = () => { const n = sideNow(); return { todo: n.todo.map((x) => x.row), check: n.check.map((x) => x.label),",
             "  voices: n.voices.map((v) => v.group).join(''), off: n.off.map((v) => v.group).join(''), names: n.names, silent: n.silent, people: n.people }; };",
             'const renderRail = () => { S.railLate = false; drawn.push(show()); }; const renderFoot = () => {};',
             'const showAlert = (m) => alerts.push(m); const peopleDone = (r) => { Object.assign(S.d, r); railNews(); };',
+            'const renderLearned = () => told.push(!!S.d.can_undo);',
+            'const askNext = async (id) => { const w = S.work[id]; w.now = w.waits.shift(); await call("ask", { id });',
+            '  w.now = null; if (!w.waits.length) delete S.work[id]; runNext(id); };',
             *js_consts(self.src, 'aiBusy', 'sideClicks', 'sideChanges', 'clickOut'),
-            *(js_function(self.src, f'{n}(') for n in ('function railNews', 'function sideClick', 'async function saveSide', 'function sideNow')),
+            *(js_function(self.src, f'{n}(') for n in ('function railNews', 'function sideClick', 'async function saveSide', 'function sideNow', 'function runNext')),
             f'(async () => {{ {script} }})();'])
         return json.loads(subprocess.run(['node', '-e', code], capture_output=True, text=True, check=True, timeout=10).stdout)
 
@@ -5349,26 +5363,26 @@ class SidePanelClicks(unittest.TestCase):
           sideClick({ kind: 'confirm', card: one }); const first = [show().check, sent.length];
           sideClick({ kind: 'skip', card: two }); sideClick({ kind: 'blank', card: S.d.todo[1] }); sideClick({ kind: 'confirm', card: three });
           const all = [show().check, show().todo, sent.length];
-          await wait(45); const between = show().check;              // the first is saved: the others stay off
-          await wait(60);
+          await till(() => sent.length === 2); const between = show().check;              // the first is saved: the others stay off
+          await saved();
           console.log(JSON.stringify({ first, all, between, end: show(), sent, most, left: S.side, alerts }));""")
         self.assertEqual(out['first'], [['two', 'three'], 1])
         self.assertEqual(out['all'], [[], ['plan A'], 1])
         self.assertEqual(out['between'], [])
         self.assertEqual((out['end']['check'], out['end']['todo'], out['left'], out['alerts'], out['most']), ([], ['plan A'], {}, [], 1))
         self.assertEqual(out['sent'], [
-            ['side', 'm1', [{'kind': 'confirm', 'item': 'one', 'anchor': ''}]],
-            ['side', 'm1', [{'kind': 'skip', 'item': 'two', 'anchor': ''}, {'kind': 'blank', 'item': 'owner', 'anchor': 'plan B'},
-                            {'kind': 'confirm', 'item': 'three', 'anchor': ''}]]])
+            ['side', 'm1', [{'kind': 'confirm', 'item': 'one', 'row': ''}]],
+            ['side', 'm1', [{'kind': 'skip', 'item': 'two', 'row': ''}, {'kind': 'blank', 'item': 'owner', 'row': 'plan B'},
+                            {'kind': 'confirm', 'item': 'three', 'row': ''}]]])
 
     def test_one_that_could_not_be_saved_is_back_in_its_place_and_says_why(self):
         out = self.run_js("""
           const [one, two, three] = S.d.check;
           reply = () => ({ failed: ['no such voice', 'no such voice'], check: [two, three] });
-          sideClick({ kind: 'confirm', card: one }); await wait(45); const some = [show().check, [...alerts]];
+          sideClick({ kind: 'confirm', card: one }); await saved(); const some = [show().check, [...alerts]];
           reply = () => { throw new Error('try again'); };
           sideClick({ kind: 'confirm', card: two }); sideClick({ kind: 'skip', card: three }); const gone = show().check;
-          await wait(80);
+          await saved();
           console.log(JSON.stringify({ some, gone, back: show().check, alerts, n: sent.length }));""")
         self.assertEqual(out['some'], [['two', 'three'], ['no such voice']])
         self.assertEqual((out['gone'], out['back']), ([], ['two', 'three']))
@@ -5380,7 +5394,7 @@ class SidePanelClicks(unittest.TestCase):
           sideClick({ kind: 'leave', name: 'Amy' }); const left = show();
           sideClick({ kind: 'drop', group: 'A' }); const off = show();
           sideClick({ kind: 'back', group: 'A' }); const back = show();
-          sideClick({ kind: 'leaveAll' });
+          sideClick({ kind: 'leaveAll', name: show().silent.join('\\n') });
           console.log(JSON.stringify({ named, left, off, back, all: show(), raw: S.d.silent }));""")
         self.assertEqual((out['named']['names'], out['named']['silent']), ({'B': 'Kai'}, ['Amy', 'Leo']))
         self.assertEqual((out['left']['silent'], out['left']['people']), (['Leo'], ['Kai', 'Leo']))
@@ -5392,10 +5406,61 @@ class SidePanelClicks(unittest.TestCase):
     def test_a_voice_named_again_sends_only_its_last_name(self):
         out = self.run_js("""
           for (const [group, name] of [['A', 'Leo'], ['B', 'Mia'], ['B', 'Lily'], ['A', 'Kai']]) sideClick({ kind: 'speaker', group, name });
-          const names = show().names; await wait(90);
+          const names = show().names; await saved();
           console.log(JSON.stringify({ names, sent: sent.map((x) => x[2].map((c) => c.group + '=' + c.name)) }));""")
         self.assertEqual(out['names'], {'A': 'Kai', 'B': 'Lily'})
         self.assertEqual(out['sent'], [['A=Leo'], ['B=Lily', 'A=Kai']])   # Mia never went: not remembered, not listed
+
+    def test_two_cards_alike_are_two_cards(self):
+        out = self.run_js("""
+          S.d.todo = [{ label: 'date', row: 'date' }, { label: 'date', row: 'date' }, { label: 'owner', row: 'date' }];
+          const seen = [show().todo.length];
+          for (let n = 0; n < 2; n++) { sideClick({ kind: 'blank', card: S.d.todo[0] }); seen.push(show().todo.length); }
+          console.log(JSON.stringify([seen, sideNow().todo.map((x) => x.label)]));""")
+        self.assertEqual(out, [[3, 2, 1], ['owner']])
+
+    def test_whoever_loses_their_only_voice_did_not_speak(self):
+        out = self.run_js("""
+          S.d.voices[1].name = 'Kai'; S.d.voices[2].name = 'Leo'; S.d.voices[0].name = 'Leo'; S.d.silent = ['Amy'];
+          sideClick({ kind: 'drop', group: 'B' }); const off = show().silent;       // the dialog counts Kai too
+          sideClick({ kind: 'drop', group: 'A' }); const two = show().silent;       // Leo still has C
+          sideClick({ kind: 'back', group: 'B' });
+          console.log(JSON.stringify([off, two, show().silent]));""")
+        self.assertEqual(out, [['Amy', 'Kai'], ['Amy', 'Kai'], ['Amy']])
+        dialog = js_function(self.src, 'function renderRemoveSilent(')
+        self.assertIn('const names = sideNow().silent, n = names.length;', dialog)
+        self.assertIn("sideClick({ kind: 'leaveAll', name: names.join('\\n') })", dialog)    # those, not whoever is silent by then
+
+    def test_one_thing_at_a_time_and_the_clicks_before_the_next_sentence(self):
+        out = self.run_js("""
+          S.work.m1 = { now: null, waits: [] };
+          sideClick({ kind: 'confirm', card: S.d.check[0] });
+          S.work.m1.waits.push({ text: 'shorter' }); runNext('m1');                 // sent after the click: it waits
+          sideClick({ kind: 'confirm', card: S.d.check[1] });
+          await till(() => order.includes('ask m1'));
+          sideClick({ kind: 'confirm', card: S.d.check[2] });                       // while the AI is at it
+          await saved();
+          console.log(JSON.stringify({ order, most }));""")
+        self.assertEqual(out, {'most': 1, 'order': [x for what in ('side', 'side', 'ask', 'side') for x in (f'{what} m1', f'done {what} m1')]})
+
+    def test_undo_waits_for_what_was_clicked_before_it(self):
+        out = self.run_js(f"""
+          const savedFirst = async () => true, docEl = () => null, renderAsk = () => {{}}, refreshLog = () => {{}}, afterEdit = () => {{}};
+          {js_function(self.src, 'async function undoLast(')}
+          sideClick({{ kind: 'blank', card: S.d.todo[0] }}); await undoLast();
+          console.log(JSON.stringify(order));""")
+        self.assertEqual(out, ['side m1', 'done side m1', 'undo m1', 'done undo m1'])
+
+    def test_a_blank_taken_out_can_be_undone_at_once(self):
+        out = self.run_js("""
+          reply = () => ({ can_undo: true }); sideClick({ kind: 'blank', card: S.d.todo[0] }); await saved();
+          console.log(JSON.stringify(told));""")
+        self.assertEqual(out, [True])                    # the line with the undo button is drawn with the answer in
+
+    def test_listening_to_a_voice_does_not_draw_over_a_name_being_typed(self):
+        people = js_function(self.src, 'function wirePeople(')
+        listen = people[people.index("'.phear'"):people.index("'.pick'")]
+        self.assertEqual((listen.count('railNews'), listen.count('renderRail')), (3, 0))
 
     def test_a_correction_on_its_way_keeps_its_card_off(self):
         out = self.run_js("""
@@ -5408,7 +5473,7 @@ class SidePanelClicks(unittest.TestCase):
         out = self.run_js("""
           reply = () => ({ check: [], failed: ['not saved'] });
           sideClick({ kind: 'confirm', card: S.d.check[0] }); sideClick({ kind: 'confirm', card: S.d.check[1] });
-          S.sel = 'm2'; S.d = { check: [{ label: 'other' }] }; await wait(90);
+          S.sel = 'm2'; S.d = { check: [{ label: 'other' }] }; await saved();
           console.log(JSON.stringify({ check: show().check, ids: sent.map((x) => x[1]), left: S.side, alerts }));""")
         self.assertEqual(out, {'check': ['other'], 'ids': ['m1', 'm1'], 'left': {}, 'alerts': ['not saved', 'not saved']})
 
@@ -5461,13 +5526,15 @@ class SidePanelClicks(unittest.TestCase):
           sideClick({{ kind: 'leave', name: 'Amy' }});
           S.work.m1 = {{ now: {{ text: 'on it' }}, waits: [{{ text: 'next', pics: [], refs: [] }}] }};
           S.work.m2 = {{ now: null, waits: [{{ correct: {{ label: 'x', value: 'y' }} }}] }};
-          await window.beforeClose(); await wait(60);
-          console.log(JSON.stringify(sent));""")
-        self.assertEqual(out[0], ['side', 'm1', [{'kind': 'confirm', 'item': 'one', 'anchor': ''}]])
-        self.assertEqual(out[1:], [
-            ['askMany', 'm1', [{'kind': 'skip', 'item': 'two', 'anchor': ''}, {'kind': 'leave', 'name': 'Amy'},
-                               {'kind': 'ask', 'text': 'next', 'pictures': [], 'refs': []}]],
-            ['askMany', 'm2', [{'kind': 'correct', 'item': 'x', 'text': 'y'}]]])
+          await window.beforeClose(); await till(() => !open);
+          console.log(JSON.stringify({{ sent, order, left: [Object.keys(S.side), Object.keys(S.work)] }}));""")
+        self.assertEqual(out['sent'], [
+            ['side', 'm1', [{'kind': 'confirm', 'item': 'one', 'row': ''}]],
+            ['askMany', 'm2', [{'kind': 'correct', 'item': 'x', 'text': 'y'}]],
+            ['askMany', 'm1', [{'kind': 'skip', 'item': 'two', 'row': ''}, {'kind': 'leave', 'name': 'Amy'},
+                               {'kind': 'ask', 'text': 'next', 'pictures': [], 'refs': []}]]])
+        self.assertLess(out['order'].index('done side m1'), out['order'].index('askMany m1'))   # or an earlier pick could win
+        self.assertEqual(out['left'], [[], ['m1']])                                     # m1's sentence is still being done
 
     def test_a_name_sent_during_a_rewrite_waits_for_it(self):
         import fcntl
@@ -5516,7 +5583,7 @@ class SavedTogether(unittest.TestCase):
         blank = minutes_app.todo_items(self.job(), self.job().md)[0]
         out = self.side({'kind': 'speaker', 'group': 'B', 'name': 'Mia'}, {'kind': 'leave', 'name': 'Leo'},
                         {'kind': 'drop', 'group': 'C'}, {'kind': 'skip', 'item': '「HOWAN PASS」推測是台灣 PASS'},
-                        {'kind': 'blank', 'item': blank['label'], 'anchor': blank['anchor']})
+                        {'kind': 'blank', 'item': blank['label'], 'row': blank['row']})
         md = self.md_path.read_text(encoding='utf-8')
         self.assertEqual(self.sent, [md])
         self.assertIn('Mia 說明：', md)
@@ -5528,13 +5595,122 @@ class SavedTogether(unittest.TestCase):
         self.assertIn('html', out)
 
     def test_everyone_silent_is_the_ones_left_after_the_names_before_it(self):
-        out = self.side({'kind': 'speaker', 'group': 'B', 'name': 'Amy'}, {'kind': 'leaveAll'})
+        out = self.side({'kind': 'speaker', 'group': 'B', 'name': 'Amy'}, {'kind': 'leaveAll', 'name': 'Kai\nLeo'})
         self.assertEqual((out['people'], out['silent'], len(self.sent)), (['Amy'], [], 1))
+
+    def test_everyone_silent_is_only_who_the_dialog_counted(self):
+        out = self.side({'kind': 'speaker', 'group': 'B', 'name': 'Mia'}, {'kind': 'drop', 'group': 'B'},
+                        {'kind': 'speaker', 'group': 'A', 'name': 'Kai'}, {'kind': 'leaveAll', 'name': 'Leo\nKai'})
+        self.assertEqual((out['people'], out['silent'], out['failed']), (['Amy', 'Kai', 'Mia'], ['Amy', 'Mia'], []))
+
+    def row(self, line: str) -> dict:
+        """The minutes with one more table row; its card under 待補充."""
+        md = self.md_path.read_text(encoding='utf-8').rstrip('\n') + f'\n{line}\n'
+        for path in (self.md_path, *self.job_dir.glob('*.md')):
+            path.write_text(md, encoding='utf-8')
+        self.sent.clear()
+        return self.cards()[-1]
+
+    def cards(self) -> list[dict]:
+        return minutes_app.todo_items(self.job(), self.job().md)
+
+    def last_row(self) -> str:
+        return self.md_path.read_text(encoding='utf-8').splitlines()[-1]
+
+    def test_a_blank_and_a_new_name_for_the_voice_beside_it(self):
+        self.row('| 3 | Plan | Speaker B | [__] |')
+        self.side({'kind': 'speaker', 'group': 'B', 'name': 'Mia'})
+        self.assertEqual(self.last_row(), '| 3 | Plan | Mia | [__] |')
+        card = self.cards()[-1]
+        out = self.side({'kind': 'speaker', 'group': 'B', 'name': 'Zoe'}, {'kind': 'blank', 'item': card['label'], 'row': card['row']})
+        self.assertEqual((self.last_row(), out['failed']), ('| 3 | Plan | Zoe |  |', []))
+        minutes_app.cmd_undo(self.job())
+        self.side({'kind': 'speaker', 'group': 'B', 'name': 'Lily'})     # and after the blank is back
+        self.assertEqual(self.last_row(), '| 3 | Plan | Lily | [__] |')
+
+    def test_a_new_name_reaches_the_lines_the_ai_gave_other_words(self):
+        self.row('- Speaker B says the ads go out on Friday, and Mia Lin (the client) agrees.')
+        self.side({'kind': 'speaker', 'group': 'B', 'name': 'Mia'})
+        job = self.job()
+        job.write_md(job.md.replace('Mia says the ads go out on', 'After lunch, Mia said they run ads from'))
+        self.side({'kind': 'speaker', 'group': 'B', 'name': 'Zoe'})
+        self.assertEqual(self.last_row(), '- After lunch, Zoe said they run ads from Friday, and Mia Lin (the client) agrees.')
+
+    def test_a_blank_whose_card_was_drawn_before_the_voice_got_its_name(self):
+        for first, then in (('', 'Mia'), ('Mia', 'Zoe')):
+            card = self.row('| 3 | Speaker C offers | Kai | [__] |')
+            if first:
+                self.side({'kind': 'speaker', 'group': 'C', 'name': first})
+                card = self.cards()[-1]
+                self.assertEqual(card['label'], 'Mia offers')
+            self.side({'kind': 'speaker', 'group': 'C', 'name': then})
+            out = self.side({'kind': 'blank', 'item': card['label'], 'row': card['row']})
+            self.assertEqual((self.last_row(), out['failed']), (f'| 3 | {then} offers | Kai |  |', []))
+
+    def test_a_blank_whose_line_got_other_words_is_said(self):
+        card = self.row('| 3 | Plan | Kai | [__] |')
+        self.row('| 4 | Budget | Kai | [__] |')
+        for path in (self.md_path, *self.job_dir.glob('*.md')):
+            path.write_text(path.read_text(encoding='utf-8').replace('| Plan |', '| Draft |'), encoding='utf-8')
+        budget = self.cards()[-1]
+        out = self.side(*({'kind': 'blank', 'item': c['label'], 'row': c['row']} for c in (card, budget)))
+        self.assertEqual(self.last_row(), '| 4 | Budget | Kai |  |')
+        self.assertEqual(len(out['failed']), 1)
+        self.assertIn('Plan', out['failed'][0])
+        self.assertIn('Draft', [i['label'] for i in out['todo']])
+
+    def test_letters_macos_hands_over_in_two_parts(self):
+        apart = lambda x: {k: unicodedata.normalize('NFD', v) for k, v in x.items()}      # noqa: E731
+        card = self.row('| 3 | Caf\u00e9 \u30ac\u30a4\u30c9 | Kai | [__] |')
+        self.side({'kind': 'speaker', 'group': 'B', 'name': 'Jos\u00e9'}, {'kind': 'speaker', 'group': 'C', 'name': 'Mia'})
+        out = self.side(apart({'kind': 'blank', 'item': card['label'], 'row': card['row']}), {'kind': 'drop', 'group': 'B'},
+                        apart({'kind': 'leaveAll', 'name': 'Jos\u00e9'}))
+        self.assertEqual((out['failed'], out['people']), ([], ['Leo', 'Amy', 'Kai', 'Mia']))
+        self.assertTrue(self.last_row().endswith('| Kai |  |'))
+        r = json.loads((self.job_dir / 'result.json').read_text(encoding='utf-8'))
+        r['check'] = [{'text': '\u300cCafe\u300d\u63a8\u6e2c\u662f Caf\u00e9', 'heard': 'Cafe', 'meant': 'Caf\u00e9'}]
+        (self.job_dir / 'result.json').write_text(json.dumps(r, ensure_ascii=False), encoding='utf-8')
+        label = minutes_app.check_items(self.job())[0]['label']
+        out = self.side(apart({'kind': 'confirm', 'item': label}))
+        self.assertEqual((out['check'], [x['kind'] for x in out['learned']]), ([], ['term']))
+        minutes_app.cmd_people(self.job(), 'add', *apart({'name': 'Zo\u00eb'}).values())       # typed under + in the window
+        self.assertEqual(self.side({'kind': 'leave', 'name': 'Zo\u00eb'})['people'], ['Leo', 'Amy', 'Kai', 'Mia'])
 
     def test_one_that_cannot_be_done_leaves_the_others(self):
         out = self.side({'kind': 'drop', 'group': 'Z'}, {'kind': 'speaker', 'group': 'B', 'name': 'Mia'})
         self.assertEqual(len(out['failed']), 1)
         self.assertIn('Mia 說明：', self.md_path.read_text(encoding='utf-8'))
+
+    def test_one_that_breaks_leaves_the_others(self):
+        saved, minutes_app.drop_voice = minutes_app.drop_voice, lambda *a, **k: {}['gone']
+        try:
+            out = self.side({'kind': 'drop', 'group': 'C'}, {'kind': 'speaker', 'group': 'B', 'name': 'Mia'})
+        finally:
+            minutes_app.drop_voice = saved
+        self.assertEqual(len(out['failed']), 1)
+        self.assertIn('KeyError', out['failed'][0])
+        self.assertEqual((out['people'], len(self.sent)), (['Leo', 'Amy', 'Kai', 'Mia'], 1))
+
+    def test_one_person_heard_as_two_voices_stays_when_one_of_them_is_renamed(self):
+        self.side({'kind': 'speaker', 'group': 'B', 'name': 'Mia'}, {'kind': 'speaker', 'group': 'C', 'name': 'Mia'})
+        self.assertEqual(self.side({'kind': 'speaker', 'group': 'C', 'name': 'Zoe'})['people'], ['Leo', 'Amy', 'Kai', 'Mia', 'Zoe'])
+        self.assertEqual(self.side({'kind': 'speaker', 'group': 'B', 'name': 'Zoe'})['people'], ['Leo', 'Amy', 'Kai', 'Zoe'])
+
+    def test_a_person_picked_by_mistake_keeps_the_lines_about_them(self):
+        self.row('- Leo offers the venue, and Amy asks Leo for the price.')      # no Speaker C anywhere in the minutes
+        for then in ({'kind': 'speaker', 'group': 'C', 'name': 'Zoe'}, {'kind': 'leave', 'name': 'Leo'}):
+            self.side({'kind': 'speaker', 'group': 'C', 'name': 'Leo'})
+            self.side({'kind': 'speaker', 'group': 'B', 'name': 'Mia'})        # another voice named in between
+            self.side(then)
+            self.assertEqual(self.last_row(), '- Leo offers the venue, and Amy asks Leo for the price.')
+
+    def test_a_name_the_ai_wrote_itself_changes_with_the_voice(self):
+        self.row('- Kai offers the venue.')
+        md = minutes_app.speakers.guesses_into(self.job_dir, self.job().md, ['Speaker C is probably Kai'])
+        self.assertEqual(md, self.job().md)                                                        # its guess is in it already
+        self.side({'kind': 'speaker', 'group': 'C', 'name': 'Kai'})                                # the user agrees
+        self.side({'kind': 'speaker', 'group': 'C', 'name': 'Zoe'})                                # and then not
+        self.assertEqual(self.last_row(), '- Zoe offers the venue.')
 
     def test_only_a_card_taken_off_sends_nothing_to_the_doc(self):
         out = self.side({'kind': 'confirm', 'item': '「HOWAN PASS」推測是台灣 PASS'})
@@ -5543,12 +5719,12 @@ class SavedTogether(unittest.TestCase):
         self.assertNotIn('transcript', out)                                # the voices did not change
 
     def test_what_the_window_could_not_have_sent_is_left_out(self):
-        good = [{'kind': 'leave', 'name': ' Leo '}, {'kind': 'leaveAll'}, {'kind': 'back', 'group': 'C'}]
+        good = [{'kind': 'leave', 'name': ' Leo '}, {'kind': 'leaveAll', 'name': 'Amy\nKai'}, {'kind': 'back', 'group': 'C'}]
         bad = ['x', None, {'kind': 'speaker', 'group': 'b', 'name': 'Zed'}, {'kind': 'speaker', 'group': 'B', 'name': ' '},
-               {'kind': 'drop', 'group': 'AB'}, {'kind': 'confirm'}, {'kind': 'rm'}, {'kind': ['x']}, {'group': 'A'}]
+               {'kind': 'drop', 'group': 'AB'}, {'kind': 'confirm'}, {'kind': 'leaveAll'}, {'kind': 'rm'}, {'kind': ['x']}, {'group': 'A'}]
         self.assertEqual([(x['kind'], x['name'], x['group']) for x in minutes_app.clicks_in(good + bad)],
-                         [('leave', 'Leo', ''), ('leaveAll', '', ''), ('back', '', 'C')])
-        self.assertEqual(minutes_app.clicks_in({'kind': 'leaveAll'}), [])
+                         [('leave', 'Leo', ''), ('leaveAll', 'Amy\nKai', ''), ('back', '', 'C')])
+        self.assertEqual(minutes_app.clicks_in({'kind': 'leaveAll', 'name': 'Amy'}), [])
         minutes_app.cmd_side(self.job(), 'not json')
         self.assertEqual((self.outs[-1]['failed'], self.sent), ([], []))
 

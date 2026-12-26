@@ -27,6 +27,7 @@ The print model (about 28 MB) is downloaded once by recorder/install.sh into $MI
 """
 from __future__ import annotations
 
+import difflib
 import hashlib
 import json
 import re
@@ -713,10 +714,12 @@ def _whole_name(md: str, name: str, others=()) -> list[int]:
     return at
 
 
-def name_voice(job: Path, md: str, group_key: str, before: str, after: str, others=()) -> str:
+def name_voice(job: Path, md: str, group_key: str, before: str, after: str, others=(), guess: bool = False) -> str:
     """The minutes with a voice called `after` where it was 講者 X or `before`; remembered in 人員.json. Only the
-    voice's own places change: its letter, else the spots where its name was written. A name with no spots (older
-    minutes) is changed wherever it stands as a name of its own, unless another voice goes by it too."""
+    voice's own places change: its letter, else the spots where its name was written. When those are not known (the AI
+    wrote the name itself: a voice Vinutes knew, a `guess`; or older minutes) the name is changed wherever it stands as
+    a name of its own, unless another voice goes by it too. They are known, if only to be none, once the user picked
+    the name: picked by mistake, the lines about that person stay theirs."""
     data = _people_file(job)
     names = {g: n for g, n in (data.get('speakers') or {}).items() if isinstance(n, str)}
     spots = data.get('spots') if isinstance(data.get('spots'), dict) else {}
@@ -724,7 +727,7 @@ def name_voice(job: Path, md: str, group_key: str, before: str, after: str, othe
     edits = [(m.start(), m.end()) for m in letter(group_key).finditer(md)]
     if before and before != after:
         own = _found(md, before, spots.get(group_key))
-        if not own and not spots.get(group_key) and before not in [n for g, n in names.items() if g != group_key]:
+        if not own and group_key not in spots and before not in [n for g, n in names.items() if g != group_key]:
             own = _whole_name(md, before, others)
         edits += [(i, i + len(before)) for i in own]
     edits = sorted(set(edits))
@@ -738,12 +741,15 @@ def name_voice(job: Path, md: str, group_key: str, before: str, after: str, othe
     new = ''.join(parts) + md[last:]
     moved = lambda i: i + sum(d for end, d in shift if end <= i)   # noqa: E731
     unnamed = bool(letter(group_key).fullmatch(after))
-    spots = {g: [_spot(new, moved(i), len(names[g])) for i in at] for g, at in others_at.items() if at}
+    was = spots.get(group_key)
+    spots = {g: [_spot(new, moved(i), len(names[g])) for i in at] or spots[g] for g, at in others_at.items() if g in spots}
     if unnamed:                                       # back to 講者 X: nothing left to remember for this voice
         names.pop(group_key, None)
     elif after:
         names[group_key] = after
-        spots[group_key] = [_spot(new, i, len(after)) for i in mine] or (data.get('spots') or {}).get(group_key) or []
+        at = [_spot(new, i, len(after)) for i in mine] or was
+        if at or not guess and before != after:
+            spots[group_key] = at or []
     data['speakers'], data['spots'] = names, spots
     (job / '人員.json').write_text(json.dumps(data, ensure_ascii=False, indent=1), encoding='utf-8')
     return new
@@ -757,6 +763,49 @@ def named_letters(job: Path, text: str) -> str:
     return text
 
 
+def by_letter(job: Path, text: str) -> str:
+    """Words of the minutes with each voice as its letter, whatever name it goes by now: a card drawn before a voice
+    got another name still points at its line. Voices with one name are one person, the first letter's."""
+    from briefs import nfc
+    names = {g: nfc(n) for g, n in (_people_file(job).get('speakers') or {}).items() if isinstance(n, str) and n}
+    first = {n: g for g, n in sorted(names.items(), reverse=True)}
+    text = nfc(text)
+    for name in sorted(first, key=len, reverse=True):
+        for at in reversed(_whole_name(text, name)):
+            text = text[:at] + f'Speaker {first[name]}' + text[at + len(name):]
+    return letter('([A-Z])').sub(lambda m: f"Speaker {first.get(names.get(m[1] or m[2]), m[1] or m[2])}", text)
+
+
+def keep_spots(job: Path, old: str, new: str):
+    """The minutes get other words: a voice's name in them is remembered by what stands around it now too, or a later
+    name for that voice would miss it. The old spots stay, for when the words come back."""
+    data = _people_file(job)
+    names, spots = data.get('speakers'), data.get('spots')
+    if old == new or not isinstance(names, dict) or not isinstance(spots, dict):
+        return
+    places = [(g, len(n), at) for g, n in names.items() if isinstance(n, str) for at in _found(old, n, spots.get(g))]
+    if not places:
+        return
+    a, b = old.splitlines(keepends=True), new.splitlines(keepends=True)
+    same, i, j = [], 0, 0                             # what both texts have: where in old, where in new, how long
+    for tag, i1, i2, j1, j2 in difflib.SequenceMatcher(None, a, b, autojunk=False).get_opcodes():
+        x, y = ''.join(a[i1:i2]), ''.join(b[j1:j2])
+        if tag == 'equal':
+            same.append((i, j, len(x)))
+        elif tag == 'replace':
+            same += [(i + p, j + q, n) for p, q, n in
+                     difflib.SequenceMatcher(None, x, y, autojunk=False).get_matching_blocks()]
+        i, j = i + len(x), j + len(y)
+    grew = False
+    for g, size, at in places:
+        to = next((q + at - p for p, q, n in same if p <= at and at + size <= p + n), None)
+        if to is not None and _spot(new, to, size) not in spots[g]:
+            spots[g].append(_spot(new, to, size))
+            grew = True
+    if grew:
+        (job / '人員.json').write_text(json.dumps(data, ensure_ascii=False, indent=1), encoding='utf-8')
+
+
 def guesses_into(job: Path, md: str, check) -> str:
     """Once the minutes are written: each voice nobody named gets the name the AI guessed (Vin 2026-10-17: the
     guess is the default; the user changes it under 人員). The voice itself is not remembered as that person, so
@@ -768,7 +817,7 @@ def guesses_into(job: Path, md: str, check) -> str:
     picked = {g: n for g, n in guesses.items() if g in groups and not groups[g].get('name') and not groups[g].get('off')
               and list(guesses.values()).count(n) == 1 and n not in given}
     for g, n in picked.items():
-        md = name_voice(job, md, g, '', n)
+        md = name_voice(job, md, g, '', n, guess=True)
     return md
 
 

@@ -21,6 +21,7 @@ import json
 import os
 import re
 import tempfile
+import unicodedata
 from contextlib import contextmanager
 from datetime import datetime
 from pathlib import Path
@@ -39,11 +40,16 @@ def one_line(text, limit: int) -> str:
     return re.sub(r'\s+', ' ', str(text or '')).strip()[:limit]
 
 
+def nfc(text: str) -> str:
+    """é and ガ as one character each: macOS hands the scripts what the app passes on with them in two parts."""
+    return unicodedata.normalize('NFC', text)
+
+
 def name_keys(name: str) -> set[str]:
     """陳怡君（Jessie） -> {陳怡君（jessie）, 陳怡君, jessie}: the ways the same person is written in minutes.
     A company calendar writes 黃建國(Vin(Vinston)): every part of a bracket inside a bracket counts too, so the
     voice Vinutes knows as Vin is this person (2026-10-21)."""
-    whole = name.strip().casefold()
+    whole = nfc(name).strip().casefold()
     keys = {whole}
     found = re.match(r'^(.*?)\s*[（(]\s*(.*?)\s*[）)]\s*$', whole)
     if found:

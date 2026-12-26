@@ -39,7 +39,9 @@
 | `scripts/speakers.py` | Says who each voice is: compares its voice prints with the people named before, joins the parts of one person into one speaker, and remembers the names the user gives them. Without `turns.py`'s model it tells the voices apart line by line |
 | `scripts/doc_sync.py` | Keeps the Markdown minutes and the Google Doc in step, paragraph by paragraph, so comments stay put |
 | `scripts/minutes_html.py` | Turns what was edited in the window's preview back into Markdown |
-| `scripts/charts.py` | Charts in the minutes: checks the AI's 圖表.json, draws bar, pie, flow and architecture charts as pictures under their paragraphs (long words wrap inside their boxes), and draws one again when the words above it change |
+| `scripts/key_points.py` | The key points on top of the minutes: the AI picks them, each is checked against the lines it comes from, and they follow when the minutes change; what colleagues changed in them stays until the minutes change that same thing. Kept beside the minutes as `<minutes>.md.points.json` |
+| `scripts/key_points_view.py` | How the key points look: one set of tables for the Word file, the Google Doc (only what changed is sent) and the window's preview |
+| `scripts/charts.py` | The chart pictures in minutes written before v0.4.46: draws one again when the words above it change (long words wrap inside their boxes) |
 | `scripts/attachments.py` | Files, links and pictures from Add attachments: uploads them to Google Drive and lists them, each with its note, in the minutes' last section; reads that section back for the row under the title |
 | `scripts/project_folders.py` | Each project's folder (Project settings), copied for the AI that writes the minutes: PDF and text as they are, Word, Excel and PowerPoint as text, with a list of the files; documents before data files when the limits leave some out |
 | `scripts/references.py` | Files and links handed to the AI with a sentence: copied or read as text into its folder (Word, Excel, PowerPoint, web pages, Google files) |
@@ -49,14 +51,14 @@
 | `scripts/google_setup.py` | Google sign-in and the user's `settings.json` |
 | `scripts/md_to_docx.py` | Lays the minutes out as a Word file |
 | `scripts/md_to_gdoc.py` | Publishes the minutes as a Google Doc, updating the same Doc each time |
-| `scripts/gdoc_to_md.py` | Pulls a Google Doc back as Markdown |
+| `scripts/gdoc_to_md.py` | Pulls a Google Doc back as Markdown, without the key points on top |
 | `scripts/workspace.py` | Gmail, Calendar and the company directory: reading, sending, invitations, and which calendar event a recording was (a note's 無 or N/A is no value) |
 | `scripts/usage.py` | What each meeting used (AI runs and tokens, Google requests, mail, audio): the record in `usage/`, the one-time fill-in from older meetings' logs, and a month by day and by project |
 | `scripts/vlog.py` | The scripts' log: one start and one end line per run in ~/Library/Logs/Vinutes/scripts.log, under 5 MB plus one older file |
 | `scripts/notify.py` | Sends the Doc link through Google Docs sharing when Gmail is not available |
 | `scripts/check_update.py` | Looks up the newest version on GitHub |
 | `tests/` | `python3 -m unittest discover -s tests` |
-| `docs/screenshots/` | The README's pictures (English UI, made-up meetings) and `demo_home.py`, which makes the example meetings they were taken with |
+| `docs/screenshots/` | The README's pictures (English UI, made-up meetings; `key-points.png` is the top of a Google Doc) and `demo_home.py`, which makes the example meetings they were taken with |
 | `docs/bench/` | How a change to transcription is measured on real recordings (pieces against the whole file, a bigger model as the judge, audio cleaning, other recognisers, glossary terms found), how a change to the voice grouping is replayed against the speakers the user kept (`voices.py`), whether the speakers are right by the pitch of who is talking (`pitch.py`), whether the voice prints made during a recording are the ones made after Stop (`live_voices.py`), whether the project folders make the minutes better (`folders.py`), and the figures measured so far; `README.md` there explains |
 | `.github/workflows/ci.yml` | The check GitHub runs on a clean Mac for every push and pull request: the Python tests, the meeting window's scripts, the installer, the plists and both Swift builds. main only takes changes that pass it |
 | `prototypes/` | Design prototypes approved before building a screen |

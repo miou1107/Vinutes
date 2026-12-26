@@ -1,6 +1,8 @@
-// Run by the app inside the Google Doc shown in the meeting window (callAsyncJavaScript, `words` given): moves the
-// Doc to the first place that holds `words` and selects it, the way 編輯 > 尋找並取代 does, without showing the
-// menu or the dialog. Answers 'found', 'not found', or why it could not (Google changed its page).
+// Run by the app inside the Google Doc shown in the meeting window (callAsyncJavaScript, `words` and `skip` given):
+// moves the Doc to the first place that holds `words` and selects it, the way 編輯 > 尋找並取代 does, without showing
+// the menu or the dialog. The key points on top repeat the minutes' words: they hold `skip` of the places, which are
+// passed over while there is one further down. Answers 'found', 'not found', or why it could not (Google changed its
+// page).
 const hide = document.createElement('style');
 // the 編輯 menu and the find card (a box Google floats over the Doc, classes named after 尋找並取代)
 hide.textContent = '.goog-menu, [class*="Findandreplace"], [class*="findandreplace"] { opacity: 0 !important; }';
@@ -51,9 +53,17 @@ try {
   input.dispatchEvent(new Event('input', { bubbles: true }));
   await wait(700);
   const none = [...dlg.querySelectorAll('*')].some((e) => !e.childElementCount && /^0\b|找不到|No results/i.test(e.textContent.trim()));
+  const buttons = [...dlg.querySelectorAll('[role=button], button')];
+  const next = buttons.find((b) => /^(下一個|Next)$/i.test(b.textContent.trim()));
+  const over = typeof skip === 'number' ? skip : 0;  // an app built before the key points gives none
+  for (let i = 0; i < 20 && next && over && !none; i++) {     // 「1 (共 5 個)」 or "1 of 5" beside the words
+    const at = (dlg.querySelector('[class*="InputCounter"]') || dlg).textContent.match(/(\d+)\D+(\d+)/);
+    if (!at || Number(at[1]) > over || Number(at[2]) <= over) break;
+    fire(next, ['mouseover', 'mousedown', 'mouseup', 'click']);
+    await wait(150);
+  }
   set.call(input, '');                               // the next 尋找並取代 the user opens starts empty
-  const close = [...dlg.querySelectorAll('[role=button], button')]
-    .find((b) => /關閉|Close/i.test(b.getAttribute('aria-label') || ''));
+  const close = buttons.find((b) => /關閉|Close/i.test(b.getAttribute('aria-label') || ''));
   if (close) fire(close, ['mouseover', 'mousedown', 'mouseup', 'click']);
   await wait(300);
   return none ? 'not found' : 'found';

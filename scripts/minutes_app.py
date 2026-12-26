@@ -50,6 +50,8 @@ Usage (the app runs these; each prints one last line `JSON {...}`, or exits with
                                                    which quits the app, builds the new one and opens it
   minutes_app.py usage [YYYY-MM]                   用量統計: what the month's meetings used, by day and by project
                                                    (usage.py), with each meeting's disk and the setup's
+  minutes_app.py follow_points <job>               the key points on top (key_points.py) brought in line with the
+                                                   minutes; started in the background after an edit
 Commands that change a job wait for each other (a lock file per job), so a save never overlaps a rewrite;
 refresh, asked every few seconds, answers {"busy": true} instead of waiting.
 
@@ -86,6 +88,8 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).parent))
 import briefs  # noqa: E402
 import doc_sync  # noqa: E402
+import key_points  # noqa: E402
+import key_points_view  # noqa: E402
 import scores  # noqa: E402
 import speakers  # noqa: E402
 from briefs import add_name, name_keys, nfc, same_name  # noqa: E402
@@ -484,14 +488,14 @@ TRANSCRIPT_ENDS = ('_逐字稿', '_Transcript')        # and the transcript copy
 
 
 def beside_minutes(job: Job) -> list[Path]:
-    """The minutes file and what the app keeps next to it: the Doc's record, the transcript copy, the version
-    kept aside after an offline conflict, the folder of picture copies. Other files there belong to other
+    """The minutes file and what the app keeps next to it: the Doc's record, the key points, the transcript copy, the
+    version kept aside after an offline conflict, the folder of picture copies. Other files there belong to other
     meetings."""
     md = job.md_path
     if not md:
         return []
     base = next((md.stem.removesuffix(end) for end in MINUTES_ENDS if md.stem.endswith(end)), md.stem)
-    names = [md, md.with_name(md.name + '.gdoc.json'), md.with_name(md.stem + '_沒存回的修改.md'),
+    names = [md, md.with_name(md.name + '.gdoc.json'), key_points.path_of(md), md.with_name(md.stem + '_沒存回的修改.md'),
              *(md.with_name(base + end + '.txt') for end in TRANSCRIPT_ENDS)]
     pictures = md.with_name(md.stem + '_附件')                     # attachments.keep_beside: copies for Word
     return [p for p in names if p.is_file()] + ([pictures] if pictures.is_dir() else [])
@@ -1238,7 +1242,8 @@ def wrap_in_lines(lines: list[str], first: int, last: int, words: str, opener: s
 
 def preview(md: str, marks: list[dict], anchors: list[dict], at: Path | None = None) -> str:
     """The minutes as HTML for the window's editor: colleagues' changes underlined, commented words highlighted,
-    blanks tinted. Raw HTML in the Markdown is shown as text, never run."""
+    blanks tinted, the key points on top. Raw HTML in the Markdown is shown as text, never run. `at` is the minutes
+    file: its charts and key points are kept beside it."""
     from markdown_it import MarkdownIt
     lines, blocks = doc_sync.parse(md)
     for a in anchors:
@@ -1268,15 +1273,14 @@ def preview(md: str, marks: list[dict], anchors: list[dict], at: Path | None = N
     for ch in (MARK_OPEN, MARK_MID, MARK_CLOSE, ANCHOR_OPEN, ANCHOR_MID, ANCHOR_CLOSE):
         body = body.replace(ch, '')
     if at:                                           # the charts beside the minutes show, as data the window can load
-        body = re.sub(r'<img src="([^"]+)"', lambda m: chart_img(m, at), body)
+        body = re.sub(r'<img src="([^"]+)"', lambda m: chart_img(m, at.parent), body)
     # pictures from the internet are not loaded in the window; data: images and nothing else
     body = re.sub(r'<img (?:[^>]*\s)?src="(?!data:)[^"]*"[^>]*>', '', body)   # src itself, not data-src
+    points = key_points.for_a_copy(at) if at else []
+    if points:                                       # above the first heading, as in the Doc
+        body = re.sub(r'<h[2-6]\b', lambda m: key_points_view.to_html(points) + m.group(0), body, count=1)
     return body
 
-
-
-def pictures_at(job: Job) -> Path | None:
-    return job.md_path.parent if job.md_path else None
 
 def chart_img(m, at: Path) -> str:
     """A chart's picture (charts.py) as a data: image; data-src keeps its address for the read-back."""
@@ -1426,6 +1430,8 @@ def authors_since(job: Job, before: datetime | None = None, revs: list[dict] | N
             job.state.setdefault('names', {})[user['emailAddress'].lower()] = name
         if name not in found:
             found.append(name)
+    if not found and revisions:                      # all of them the user's, typed while the app was sending something
+        return ['你']
     return found
 
 
@@ -1957,6 +1963,7 @@ def push_edit(job: Job, new_md: str, who: str | None = None) -> dict:
         return fresh()
     result = sync_up(job, who)
     charts_after_edit(job)
+    points_after_edit(job)
     return result
 
 
@@ -2060,6 +2067,208 @@ def chart_into_doc(job: Job, name: str, picture: Path) -> str:
     return ''
 
 
+def points_log(job: Job):
+    """What goes wrong with the key points is written down with the meeting: it may quote the minutes."""
+    import auto_minutes
+    return lambda words: auto_minutes.log(job.dir, words)
+
+
+def points_try(job: Job, work):
+    """What `work` returns, None when it went wrong: then the key points rest until the next edit, or for an hour."""
+    done = key_points.safely(lambda: [work()], points_log(job))
+    if done is None and job.md_path:
+        key_points.safely(lambda: key_points.stumbled(job.md_path, job.md), points_log(job))
+    return done and done[0]
+
+
+def points_after_edit(job: Job, doc: dict | None = None):
+    """The key points on top (key_points.py) follow the minutes in the background: after an edit here or in the Doc
+    (`doc`, as just read), and when someone changed the key points themselves. One process per meeting goes on until
+    nothing is left to do: the one just started, True when one is at it already, None when there is nothing to do."""
+    data = key_points.read(job.md_path) if job.md_path else {}
+    if not data or not points_try(job, lambda: key_points.behind(data, job.md, doc)):
+        return None
+    lock = one_at_a_time(job)
+    if not lock:
+        return True
+    lock.close()                                     # nobody is at it: the process takes the lock itself
+    env = {k: v for k, v in os.environ.items() if k != 'VINUTES_NO_WAIT'}   # it can wait for the meeting's turn
+    return subprocess.Popen([sys.executable, str(SCRIPTS / 'minutes_app.py'), 'follow_points', str(job.dir)],
+                            stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, env=env,
+                            start_new_session=True)
+
+
+def points_settled(job: Job, doc: dict | None = None, most: int = 150):
+    """Before the minutes leave as a file: wait until their key points say what they do, `most` seconds at the longest.
+    Until the AI has looked at the rest, the block says word for word what is sure, here and in the Doc."""
+    import time
+    at_it, end = points_after_edit(job, doc), time.time() + most
+    while at_it is not None and time.time() < end:
+        if at_it is not True:
+            if at_it.poll() is not None:
+                break
+        elif lock := one_at_a_time(job):
+            lock.close()
+            break
+        time.sleep(0.5)
+    try:
+        turn = wait_for_turn(job)
+    except SystemExit:                                # something else is at the meeting: they go as they are
+        return
+
+    def say_it_now():
+        now = Job(job.dir)
+        data = key_points.read(now.md_path) if now.md_path else {}
+        if data and (data.get('ask') or key_points.behind(data, now.md)):
+            key_points.follow(data, now.md)
+            key_points.settle(data)
+            data['later'] = 0
+            points_step(now, data)
+    try:
+        key_points.safely(say_it_now, points_log(job))
+    finally:
+        turn.close()
+
+
+def points_said(job: Job) -> list:
+    """Every line the Doc's key points have, so the window can pass over them when it looks for words of the minutes."""
+    data = key_points.read(job.md_path) if job.md_path else {}
+    drawn = {} if data.get('gone') else data.get('drawn') or {}
+    return [line for said in drawn.values() for row in said for cell in row if cell for line in cell if line.strip()]
+
+
+def one_at_a_time(job: Job):
+    """The lock of the process that keeps this meeting's key points, or None while another one has it."""
+    import fcntl
+    lock = open(job.dir / '.points.lock', 'w')
+    try:
+        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        return lock
+    except OSError:
+        lock.close()
+        return None
+
+
+POINTS_REST = 8                  # seconds without another edit before the key points follow
+POINTS_ROUNDS = 200              # and how often one process looks
+TYPING = 'someone is typing in the Doc'
+
+
+def cmd_follow_points(job: Job):
+    """Bring the key points in line with the minutes, and the Doc's with them. Someone typing is left to finish first,
+    and the AI is asked outside the meeting's turn, so nothing in the window waits for it."""
+    import auto_minutes
+    mine, log = one_at_a_time(job), points_log(job)
+    if not mine:
+        return
+    try:
+        follow_points(job, key_points.asker(auto_minutes.env(), 'edit', log), log)
+    finally:
+        mine.close()
+
+
+def follow_points(job: Job, ask, log):
+    import time
+    seen, unread = None, 0
+    for _ in range(POINTS_ROUNDS):
+        lock = wait_for_turn(job)
+        try:
+            job = Job(job.dir)
+            data = key_points.read(job.md_path) if job.md_path else {}
+            if not data:
+                return
+            here = (key_points.key(job.md), job.state.get('revision'))
+            left = points_try(job, lambda: points_step(job, data)) if here == seen else 'rest'
+            seen = (here[0], job.state.get('revision'))   # what this step itself sent is no edit
+        finally:
+            lock.close()
+        if left == 'unread':
+            unread += 1
+        if not left or unread > 15:                  # no window open to bring the Doc's edits in: the next one does
+            return
+        if left != 'ask':
+            time.sleep(POINTS_REST)
+            continue
+        change = key_points.safely(lambda: key_points.ask_again(data, ask, log), log)     # an odd answer is no answer
+        lock = wait_for_turn(job)
+        try:
+            job = Job(job.dir)
+            data = key_points.read(job.md_path) if job.md_path else {}
+            if data and data['key'] == here[0] and data.get('ask'):     # else the minutes went on: asked again
+                if not key_points.safely(lambda: key_points.take_in(data, change) or True, log):
+                    data = key_points.read(job.md_path)
+                    # an odd answer is no answer: it is asked again later
+                    if not points_try(job, lambda: key_points.take_in(data, None) or True):
+                        return
+                key_points.write(job.md_path, data)
+        finally:
+            lock.close()
+
+
+def points_step(job: Job, data: dict) -> str:
+    """One round, in the meeting's turn: what people changed in the Doc's key points is kept, the items follow the
+    minutes as far as that needs no judgement, and the Doc gets what it does not say yet. What is left: 'ask' (the AI
+    has to look at an edit), 'unread' (the Doc and the minutes do not match yet, or someone is typing in the Doc at
+    this moment), or nothing."""
+    import time
+    doc, waits, held, unread = {}, False, '', False
+    if job.doc_id:
+        try:
+            why = connect()
+            if why:
+                raise SystemExit(why)
+            doc = doc_sync.get_doc_inline(job.doc_id)      # positions with the suggestions in place
+            waits = doc_sync.has_suggestions(doc)
+            plain = doc_sync.get_doc(job.doc_id) if waits else doc
+            unread = job.md != job.synced_md or plain.get('revisionId') != job.state.get('revision')
+            key_points.heard(data, plain)             # before the items follow: it goes by the words they had
+        except SystemExit as err:                     # offline, signed out, the Doc is gone
+            held = str(err) or 'no connection'
+        if not job.md_path:                           # the meeting was deleted meanwhile
+            return ''
+    key_points.follow(data, job.md)
+    key_points.write(job.md_path, data)
+    if unread:                                        # to be sent only on top of what the minutes know of the Doc
+        return 'unread'
+    if key_points.pending(data) and time.time() >= data.get('later', 0):
+        held = held or ('a suggestion is waiting in the Doc' if waits else points_into_doc(job, data, doc))
+        if held == TYPING:
+            key_points.write(job.md_path, data)
+            return 'unread'
+        if held or key_points.pending(data):
+            points_log(job)(f'key points: not in the Doc yet ({held[:200] or "no place for them"})')
+            data['later'] = time.time() + 600
+        key_points.write(job.md_path, data)
+    if data.get('gone'):                              # a colleague deleted the block: nobody is asked for it
+        return ''
+    return 'ask' if data.get('ask') and time.time() >= data.get('ask_later', 0) else ''
+
+
+def points_into_doc(job: Job, data: dict, doc: dict) -> str:
+    """The Doc's key points say what they should: '' when they do, else why they have to wait."""
+    try:
+        quotes = [c['quotedFileContent']['value'] for c in doc_sync.comments(job.doc_id)
+                  if not c.get('resolved') and not c.get('deleted') and (c.get('quotedFileContent') or {}).get('value')]
+        requests, waiting = key_points.requests(data, doc, quotes)
+        if requests:
+            key_points.sending(data, key_points.tables(data), doc, waiting)
+            key_points.write(job.md_path, data)       # first: the answer may never come back
+            try:
+                done = doc_sync.batch_update(job.doc_id, requests, doc.get('revisionId'))
+            except SystemExit as err:
+                if str(err).startswith('HTTP 4'):     # refused: the Doc is as it was
+                    del data['sending']
+                raise
+            revision = (done.get('writeControl') or {}).get('requiredRevisionId', '')
+            if revision:
+                own_write(job, revision)              # the app's own change: not a colleague's
+                job.save_state()
+            key_points.drew(data, doc_sync.get_doc_inline(job.doc_id))
+    except SystemExit as err:
+        return TYPING if 'HTTP 400' in str(err) and 'revision' in str(err).lower() else str(err)
+    return f'an open comment is on {", ".join(waiting)}' if waiting else ''
+
+
 def doc_pictures(doc: dict) -> list[tuple[int, int, float, str]]:
     """Every picture in the Doc's body, in order (in tables too): (start, end, width in points, the words of the
     last paragraph with words before it)."""
@@ -2148,6 +2357,14 @@ def full_upload(job: Job, base: str, new_md: str, result: dict) -> dict:
         blocked = WHOLE_COLLEAGUE if remote else ''
     if blocked:
         return drop_rewrite(job, base, doc, result, blocked)
+    points = key_points.read(job.md_path)             # drawn again with the rest, what people changed in it included
+
+    def ready():
+        key_points.heard(points, doc)
+        key_points.follow(points, new_md)
+        key_points.write(job.md_path, points)
+    if points:
+        key_points.safely(ready, points_log(job))
     md_to_gdoc.AUTH['Authorization'] = doc_sync.AUTH['Authorization']
     try:
         refresh_record(job)
@@ -2162,6 +2379,12 @@ def full_upload(job: Job, base: str, new_md: str, result: dict) -> dict:
     except SystemExit as err:
         return held(result, err)
     synced(job, new_md, doc.get('revisionId', ''))
+    def uploaded():
+        if not key_points.remember(points, doc):
+            points_log(job)('key points: the Doc does not have them as uploaded, so they stay as they are')
+        key_points.write(job.md_path, points)
+    if points:
+        points_try(job, uploaded)
     after_sync(job, doc)
     job.save_state()
     result.update(reload=True, whole=True)            # a Doc open in the window loads again
@@ -2240,7 +2463,7 @@ def page_token(job: Job, html_text: str) -> str:
 
 
 def shown_token(job: Job, md: str) -> str:
-    return page_token(job, preview(md, [], [], pictures_at(job)))
+    return page_token(job, preview(md, [], [], job.md_path))
 
 
 def shown_md(job: Job, token: str) -> str | None:
@@ -2259,7 +2482,7 @@ def answer(job: Job, result: dict, html: bool = False, **extra):
             'people': meeting_people(job), 'speakers': speakers_shown(job), 'silent': silent_people(job),
             'calendar': calendar_payload(job), 'check': check_items(job), 'attachments': attachments_listed(md), **extra}
     if result['reload'] or skipped or html:
-        data['html'] = preview(md, result['marks'], current_anchors(job, md), pictures_at(job))
+        data['html'] = preview(md, result['marks'], current_anchors(job, md), job.md_path)
         data['shown'] = page_token(job, data['html'])
     data['can_undo'] = (job.dir / '復原.md').is_file() and (job.dir / '復原後.md').is_file()
     data['reload_doc'] = bool(result.get('whole'))
@@ -2274,7 +2497,7 @@ def cmd_save(job: Job, edited: Path, token: str = ''):
     md = job.md
     shown = shown_md(job, token)
     after = minutes_html.back(edited.read_text(encoding='utf-8'))
-    before = shown if shown is not None else minutes_html.back(preview(md, [], [], pictures_at(job)))
+    before = shown if shown is not None else minutes_html.back(preview(md, [], [], job.md_path))
     try:
         new_md, skipped = doc_sync.carry(md, before, after)
     except doc_sync.Structural:
@@ -2284,7 +2507,7 @@ def cmd_save(job: Job, edited: Path, token: str = ''):
         return
     typed = remember_shown(job, after)               # the page as saved: the next save starts from here
     result = push_edit(job, new_md)
-    if minutes_html.back(preview(job.md, [], [], pictures_at(job))) != after:
+    if minutes_html.back(preview(job.md, [], [], job.md_path)) != after:
         result['reload'] = True                       # the page shows something the minutes no longer say
     answer(job, result, skipped=[t for _, t in skipped], typed=typed)
 
@@ -3367,7 +3590,7 @@ def neighbours(job: Job) -> dict:
 def page(job: Job, base: dict, md: str, html_text: str, **over) -> dict:
     """Everything the window shows for one meeting."""
     audio = job.dir / (job.meta.get('audio') or '錄音.m4a')
-    data = {**base, 'when': job.result.get('when', ''), 'place': job.result.get('place', ''),
+    data = {**base, 'when': job.result.get('when', ''), 'place': job.result.get('place', ''), 'points': points_said(job),
             'doc_url': job.result.get('doc_url', ''), 'account': owner() or '',      # the Doc opens as this account
             'html': html_text, 'shown': page_token(job, html_text),
             'news': {'editors': [], 'edits': 0, 'new_comments': 0}, 'warning': '', 'offline': False, 'readonly': False,
@@ -3398,7 +3621,7 @@ def open_missing(job: Job, base: dict):
             md = ''
     warning = (t('missing_file', name=where.name) + (t('missing_showing_doc') if md else '')
                + t('missing_put_back', folder=folder))
-    out(page(job, base, md, preview(md, [], [], pictures_at(job)) if md else '', warning=warning, readonly=True, offline=not md,
+    out(page(job, base, md, preview(md, [], [], job.md_path) if md else '', warning=warning, readonly=True, offline=not md,
              todo=[], can_undo=False))
 
 
@@ -3425,6 +3648,7 @@ def cmd_open(job: Job):
             info = pull(job)
             info['warning'] = ' '.join([w for w in (info['warning'], *after_sync(job, info.get('doc'))) if w])
             info['marks'] = sent['marks'] + info['marks']
+            points_after_edit(job, info.get('doc'))
             learned += cmd_learn(job, log=False)        # what the user typed into the Doc since (pull logged it)
             notes = []
             if sent['conflicts']:
@@ -3447,7 +3671,7 @@ def cmd_open(job: Job):
     md = job.md
     if not (job.dir / '學習基準.md').is_file() and md:
         (job.dir / '學習基準.md').write_text(md, encoding='utf-8')
-    out(page(job, base, md, preview(md, info['marks'], anchors, pictures_at(job)), learned=learned, comments=comments,
+    out(page(job, base, md, preview(md, info['marks'], anchors, job.md_path), learned=learned, comments=comments,
              news={'editors': info['editors'], 'edits': info['edits'], 'new_comments': new},
              warning=info['warning'], offline=offline))
 
@@ -3468,6 +3692,7 @@ def cmd_refresh(job: Job):
             info = pull(job, patient=True)
             placed = after_sync(job, info.get('doc'))
             charts_after_edit(job)
+            points_after_edit(job, info.get('doc'))
             learned = cmd_learn(job, log=False)
             warning = ' '.join(w for w in (sent['warning'], info['warning'], *placed) if w)
         except SystemExit as err:
@@ -3478,7 +3703,7 @@ def cmd_refresh(job: Job):
     md = '' if job.missing else job.md
     out({'todo': todo_items(job, md) if md else [], 'check': check_items(job), 'learned': learned,
          'score': score_view(job, md), 'attendees': attendees(md), 'people': meeting_people(job), 'speakers': speakers_shown(job), 'calendar': calendar_payload(job),
-         'silent': silent_people(job),
+         'silent': silent_people(job), 'points': points_said(job),
          'log': job.log_entries()[:200], 'warning': warning,
          'can_undo': (job.dir / '復原.md').is_file() and (job.dir / '復原後.md').is_file()})
 
@@ -3492,7 +3717,8 @@ def cmd_locate(job: Job, words: str):
         doc = {}
     content = doc.get('body', {}).get('content', [])
     total = content[-1].get('endIndex', 0) if content else 0
-    for el in content:
+    top = {el['startIndex'] for _, el in key_points_view.ours(doc).values()}      # looked at last: they repeat the minutes
+    for el in sorted(content, key=lambda el: el.get('startIndex') in top):
         paragraphs = [el['paragraph']] if 'paragraph' in el else [
             c['paragraph'] for row in el.get('table', {}).get('tableRows', []) for cell in row.get('tableCells', [])
             for c in cell.get('content', []) if 'paragraph' in c]
@@ -3572,6 +3798,8 @@ def main():
         return cmd_mail_summary(job)
     if cmd == 'redraw_charts':                       # asks the AI first; waits for the meeting's turn only for the Doc
         return cmd_redraw_charts(job)
+    if cmd == 'follow_points':                       # takes the meeting's turn itself, and not while it asks the AI
+        return cmd_follow_points(job)
     if cmd == 'locate':                              # only reads the Doc: no turn to wait for
         return cmd_locate(job, ' '.join(rest).strip())
     if cmd in ('archive', 'unarchive'):              # only a marker file: no turn to wait for either

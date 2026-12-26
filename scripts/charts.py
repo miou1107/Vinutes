@@ -1,18 +1,13 @@
-"""Charts in the minutes (OwnMind card #20, Vin 2026-11-22): a bar, pie, flow or architecture chart under the
-paragraph that talks numbers, steps or how systems connect. A comparison is a plain Markdown table, not a chart.
+"""The pictures of charts in older minutes (OwnMind card #20, Vin 2026-11-22): a bar, pie, flow or architecture chart
+under the paragraph that talks numbers, steps or how systems connect. From v0.4.46 on (Vin 2026-12-25) a meeting's
+chart is made of the Doc's own tables and stands in the key points on top (key_points.py), so no new pictures are
+put in; the ones the minutes already have are still kept up to date here.
 
-Who does what:
-- The AI that writes the minutes may write `圖表.json` beside `紀錄.md`: at most MOST charts, each with the exact
-  line of the minutes it goes under (`after`) and its data. It never draws anything itself.
-- place() checks each chart, draws it here (SVG made by this file, turned into a PNG by macOS's Quick Look, so
-  nothing has to be installed), keeps it beside the minutes in 「<minutes>_附件/圖表-N.png」 and puts
-  `![圖 N　title](…)` under its line. The Word file and the Google Doc get the picture from there.
-- The meeting keeps `圖表.json` too: each chart's data and the words above its picture when it was drawn. When the
-  user saves an edit that changes those words (in the Doc or in the window), redraw() asks the AI for the chart's
-  new data, draws it again and puts the new picture in the Doc in place of the old one (Vin chose 「存檔時重畫」).
-
-Vin 2026-11-22 asked whether Google Docs' own chart could be used: a Doc's chart is a linked Sheets chart, which
-the Docs API cannot insert, so the Doc gets a picture.
+A meeting with pictures keeps `圖表.json`: each chart's data and the words above its picture when it was drawn. When
+the user saves an edit that changes those words (in the Doc or in the window), redraw() asks the AI for the chart's
+new data, draws it again (SVG made by this file, turned into a PNG by macOS's Quick Look, so nothing has to be
+installed), keeps it beside the minutes in 「<minutes>_附件/圖表-N.png」 and puts the new picture in the Doc in place of
+the old one (Vin chose 「存檔時重畫」). The AI never draws anything itself.
 """
 from __future__ import annotations
 
@@ -26,9 +21,8 @@ import subprocess
 import tempfile
 from pathlib import Path
 
-FILE = '圖表.json'                    # what the AI writes beside 紀錄.md, and what the meeting keeps
+FILE = '圖表.json'                    # each chart's data and words, kept in the meeting's folder
 KINDS = ('bar', 'pie', 'flow', 'arch')
-MOST = 3                              # charts in one meeting's minutes
 MOST_ITEMS = {'bar': 12, 'pie': 8, 'flow': 8, 'arch': 10}
 WIDTH = 1000                          # the picture's width in pixels; the Doc shows it at most WIDEST_PT wide
 FONT = 'PingFang TC, Helvetica Neue, sans-serif'
@@ -408,30 +402,6 @@ def picture_line(line: str, name: str | None = None) -> bool:
     return bool(found) and (name is None or found.group(1).rsplit('/', 1)[-1] == name)
 
 
-def where_after(lines: list[str], after: str) -> int | None:
-    """The index to put the picture at: under the line the AI named, after the list or table it is part of."""
-    want = plain_line(after)
-    if not want:
-        return None
-    hit = next((i for i, line in enumerate(lines) if plain_line(line) == want), None)
-    if hit is None:
-        hit = next((i for i, line in enumerate(lines) if want in plain_line(line) and len(want) >= 8), None)
-    if hit is None or lines[hit].lstrip().startswith('#'):
-        return None if hit is None else hit + 1
-    end = hit + 1
-    kind = 'table' if lines[hit].lstrip().startswith('|') else 'list' if re.match(r'^\s*(?:[-*+]|\d+[.)])\s', lines[hit]) else ''
-    while end < len(lines) and lines[end].strip():
-        nxt = lines[end]
-        if kind == 'table' and not nxt.lstrip().startswith('|'):
-            break
-        if kind == 'list' and not (re.match(r'^\s*(?:[-*+]|\d+[.)])\s', nxt) or nxt.startswith((' ', '\t'))):
-            break
-        if not kind and (nxt.lstrip().startswith(('#', '|', '- ', '* ')) or picture_line(nxt)):
-            break
-        end += 1
-    return end
-
-
 def section(md: str, name: str) -> str | None:
     """The words above the chart's picture, up to the heading before them: what the chart shows (pictures in
     between are not words). None when the picture is no longer in the minutes."""
@@ -466,56 +436,10 @@ def write(path: Path, data: dict):
     tmp.replace(path)
 
 
-def place(job: Path, work: Path, md_path: Path, lang: str = 'zh-TW', log=lambda s: None) -> int:
-    """The AI's 圖表.json drawn and put into the minutes at md_path; how many charts went in."""
-    asked = read(work / FILE).get('charts')
-    if not isinstance(asked, list):
-        return 0
-    lines = md_path.read_text(encoding='utf-8').split('\n')
-    kept, n = [], 0
-    for raw in asked[:MOST]:
-        c = checked(raw)
-        if not c:
-            log('chart left out: not one this app can draw')
-            continue
-        at = where_after(lines, c['after'])
-        if at is None:
-            log('chart left out: its line is not in the minutes')
-            continue
-        k = at
-        while k < len(lines) and (not lines[k].strip() or picture_line(lines[k])):   # under pictures already there
-            if picture_line(lines[k]):
-                at = k + 1
-            k += 1
-        n += 1
-        name = f'圖表-{n}.png'
-        picture = folder_of(md_path) / name
-        if not render(c, n, picture, lang):
-            n -= 1
-            log('chart left out: macOS could not draw it')
-            continue
-        caption = CAPTION['en' if lang == 'en' else 'zh-TW'].format(n=n, title=c['title']).strip()
-        rel = f'{picture.parent.name}/{name}'
-        lines[at:at] = ([''] if lines[at - 1].strip() else []) + [f'![{caption}](<{rel}>)', '']
-        kept.append({'n': n, 'file': name, 'chart': c})
-    if not kept:
-        return 0
-    md = re.sub(r'\n{3,}', '\n\n', '\n'.join(lines))
-    md_path.write_text(md, encoding='utf-8')
-    for k in kept:
-        k['words'] = section(md, k['file']) or ''
-    write(job / FILE, {'charts': kept})
-    return len(kept)
-
-
-def settle(job: Path, md: str):
-    """The words above each chart as the minutes now read: after place(), the program still names the voices
-    (speakers.guesses_into), which is no edit of the user's."""
-    data = read(job / FILE)
-    for k in data.get('charts') or []:
-        k['words'] = section(md, k.get('file', '')) or ''
-    if data:
-        write(job / FILE, data)
+def place(*args, **kw) -> int:
+    """No picture: the chart is in the key points now. Kept for one release (v0.4.46), since a meeting being written
+    while the app updates goes on with the auto_minutes.py it started with, and that one calls this."""
+    return 0
 
 
 def stale(job: Path, md: str) -> list[dict]:

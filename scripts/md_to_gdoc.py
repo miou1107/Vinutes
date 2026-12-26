@@ -174,6 +174,9 @@ def main():
         url = f'https://www.googleapis.com/upload/drive/v3/files?uploadType=multipart&fields={fields}'
         method = 'POST'
 
+    if src.suffix != '.docx':
+        import key_points
+        key_points.safely(lambda: key_points.uploading(src))       # what goes up is told from what people change later
     boundary = uuid.uuid4().hex
     payload = (f'--{boundary}\r\nContent-Type: application/json; charset=UTF-8\r\n\r\n{json.dumps(meta)}\r\n'
                f'--{boundary}\r\nContent-Type: {DOCX_MIME}\r\n\r\n').encode() + content + f'\r\n--{boundary}--'.encode()

@@ -199,6 +199,7 @@ function refreshDoc(id = S.sel, again = false) {
       for (const k of ['people', 'speakers', 'silent', 'calendar']) if (r[k]) S.d[k] = r[k];
     }
     if (r.attendees) S.d.attendees = r.attendees;
+    if (r.points) S.d.points = r.points;
     if (r.attachments) setAttachments(r.attachments);
     S.d.log = r.log || [];
     if ('score' in r && JSON.stringify(r.score) !== JSON.stringify(S.d.score)) {
@@ -220,10 +221,12 @@ setInterval(() => {
 }, 15000);
 
 // a 待補充 or 待確認 item: the Doc moves to where it is and selects it (the keyboard stays here, so nothing typed
-// next lands on the selected words)
+// next lands on the selected words); the key points on top may say the same words, and are passed over
 function showInDoc(words, blink = false, keep = false) {
   if (!words || !docsMode()) return;
-  call('find', { id: S.sel, text: words, blink, keep }).then(() => {
+  const low = words.toLowerCase();                  // Google's find box does not mind capitals either
+  const skip = ((S.d && S.d.points) || []).reduce((n, line) => n + line.toLowerCase().split(low).length - 1, 0);
+  call('find', { id: S.sel, text: words, skip, blink, keep }).then(() => {
     const input = $('#promptInput');
     if (keep && input && document.activeElement === input) input.focus();
   }).catch(() => {});
@@ -1248,7 +1251,7 @@ function wireDoc() {
     el.querySelectorAll('.blank').forEach((b) => { if (b.textContent !== '[__]') b.classList.remove('blank'); });
     // WebKit keeps the look of replaced text with <font> and inline styles; the minutes have neither
     el.querySelectorAll('font').forEach((f) => f.replaceWith(...f.childNodes));
-    el.querySelectorAll('[style]').forEach((x) => x.removeAttribute('style'));
+    el.querySelectorAll('[style]').forEach((x) => { if (!x.closest('.points')) x.removeAttribute('style'); });
     S.dirty = true;
     setSave(['unsaved']);
     clearTimeout(S.saveTimer);
@@ -1338,7 +1341,7 @@ async function savedFirst() {
 
 function jumpTo(item) {
   const el = docEl();
-  const blocks = [...el.querySelectorAll('p, li, tr, h1, h2, h3')];
+  const blocks = [...el.querySelectorAll('p, li, tr, h1, h2, h3')].filter((b) => !b.closest('.points'));
   const named = blocks.filter((b) => b.textContent.includes(item.anchor) && b.querySelector('.blank'));
   const own = named.filter((b) => !named.some((x) => x !== b && b.contains(x)));       // a list item, not the one it is in
   // of the lines with these words, the one this card is for

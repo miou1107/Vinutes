@@ -693,86 +693,85 @@ def quote_in(plains: list[str], quote) -> str:
     return quote if quote and any(quote in p for p in plains) else ''
 
 
-def todo_items(job: Job, md: str) -> list[dict]:
-    """A 待補充 item stays until the blank it points at is filled."""
-    _, blocks = doc_sync.parse(md)
-    plains = [b.plain for b in blocks]
-    rows: dict[tuple, str] = {}
-    for b in blocks:
-        if b.kind == 'cell':
-            rows[(b.table, b.row)] = rows.get((b.table, b.row), '') + ' | ' + b.plain
-    units, section, where = [], '', {}
-    for b in blocks:
+def doc_lines(job: Job, md: str) -> tuple[list[dict], list[str]]:
+    """The minutes as the 待補充 cards see them: every paragraph and every table row, in order. `line` is the heading it
+    is under and its words; `row` the same with each voice as its letter, so a card drawn before a voice got another
+    name still points at its line; `at`: each place in the Markdown, first and last line, that reads this way. And
+    the words of each paragraph and cell, for find_words."""
+    names = speaker_map(job)
+    called = {v['group']: v['name'] or names.get(v['group'], '') for v in voices_view(job)}
+    marked = speakers.mark_voices(job.dir, md, called, meeting_people(job) + known_people())
+    found, plains, section = [], [], ('', '')
+    for b, m in zip(doc_sync.parse(md)[1], doc_sync.parse(marked)[1]):
+        words = b.plain
+        plains.append(words)
+        read = (words, words if m.md == b.md else speakers.with_letters(m.plain))
         if b.kind.startswith('h'):                   # the section a later blank sits under, e.g. ## 四、行動方案
-            section = b.plain
-        unit = rows[(b.table, b.row)] if b.kind == 'cell' else b.plain
-        units.append(unit)
-        where.setdefault(unit, section)
-    units = list(dict.fromkeys(units))
-    row = lambda words: speakers.by_letter(job.dir, words)            # noqa: E731  the same after a voice is named
-    items, matched = [], set()
+            section = read
+        cell = (b.table, b.row) if b.kind == 'cell' else None
+        gap = ' | ' if cell else ''
+        if not cell or not found or found[-1]['cell'] != cell:
+            found.append({'cell': cell, 'text': '', 'read': ['', ''], 'section': section, 'at': (b.first, b.last)})
+        u = found[-1]
+        u['text'] += gap + words
+        u['read'] = [had + gap + doc_sync.norm(more) for had, more in zip(u['read'], read)]
+    lines: dict[str, dict] = {}
+    for u in found:
+        line, row = (nfc(f'{doc_sync.norm(over)}\n{read}') for over, read in zip(u['section'], u['read']))
+        lines.setdefault(line, {'text': u['text'], 'section': u['section'][0], 'line': line, 'row': row,
+                                'at': []})['at'].append(u['at'])
+    return list(lines.values()), plains
+
+
+def blank_cards(job: Job, md: str) -> tuple[list[dict], list[dict]]:
+    """The 待補充 cards, each with the line it stands for and `at`, where that is in the Markdown; and doc_lines."""
+    lines, plains = doc_lines(job, md)
+    cards, matched = [], set()
+
+    def add(u: dict, label: str, anchor: str):
+        cards.append({'label': label, 'anchor': anchor, 'row': u['row'], 'line': u['line'],
+                      'find': find_words(plains, anchor, label), 'at': u['at']})
     for raw in job.result.get('todo') or []:
         label, anchor = (raw.get('label', ''), raw.get('line', '')) if isinstance(raw, dict) else (str(raw), '')
         label = label.strip()
         if not label:
             continue
-        hits = [u for u in units if anchor and anchor in u] or [u for u in units if label in u]
+        hits = [u for u in lines if anchor and anchor in u['text']] or [u for u in lines if label in u['text']]
         if not hits:                                 # the stored label is no longer in the minutes (e.g. they
             continue                                 #  were translated); the Doc's own blanks are listed below
-        matched.update(hits)
-        if any(BLANK in u for u in hits):
-            items.append({'label': label, 'anchor': anchor or label, 'row': row(anchor or label),
-                          'find': find_words(plains, anchor, label)})
-    for u in units:                                  # a blank the stored list never named: read it from the Doc,
-        if BLANK in u and u not in matched:          #  so its label is in the minutes' current language
-            label = blank_label(u, where.get(u, ''))
+        matched.update(u['line'] for u in hits)
+        hits = [u for u in hits if BLANK in u['text']]
+        if hits:                                     # a table row with a cell of that name (簡報, not 簡報修正) first
+            named = (u for key in (anchor, label) if key for u in hits if key in u['text'].split(' | ')[1:])
+            add(next(named, hits[0]), label, anchor or label)
+    for u in lines:                                  # a blank the stored list never named: read it from the Doc,
+        if BLANK in u['text'] and u['line'] not in matched:      #  so its label is in the minutes' current language
+            label = blank_label(u['text'], u['section'])
             if label:
-                items.append({'label': label, 'anchor': label, 'row': row(label), 'find': find_words(plains, label)})
-    return items
+                add(u, label, label)
+    return cards, lines
+
+
+def todo_items(job: Job, md: str) -> list[dict]:
+    """A 待補充 item stays until the blank it points at is filled."""
+    return [{k: v for k, v in card.items() if k != 'at'} for card in blank_cards(job, md)[0]]
 
 
 CLAUSE_ENDS, SENTENCE_ENDS = '；;，,。.', '。.'
 LEAD = re.compile(r'^\s*(?:(?:[-*+]|\d+[.)])\s+|#+\s+)?')     # a list mark or heading, never the ** of bold
 
 
-def without_blank(md: str, label: str, anchor: str) -> str:
-    """The minutes with the blanks of one 待補充 item taken out (略過), on the line `anchor` or `label` points at:
-    each blank goes with the words around it up to the next ；，。 (「；時程 [__]」), a line left with nothing goes,
-    and a table cell left with nothing stays as an empty cell. Every blank on that line goes, as the item stands
-    for the line. Unchanged when no such line holds a blank."""
-    lines = md.splitlines(keepends=True)
-    at = blank_line(lines, label, anchor)
-    if at is None:
-        return md
-    line = lines[at]
-    body, end = line.rstrip('\n'), line[len(line.rstrip('\n')):]
-    while BLANK in body:
-        body = clause_out(body, body.find(BLANK))
-        if body is None:
-            return ''.join(lines[:at] + lines[at + 1:])
-    lines[at] = body + end
-    return ''.join(lines)
-
-
-def blank_line(lines: list[str], label: str, anchor: str) -> int | None:
-    """The line holding the item's blank, found the way todo_items names it: a table row whose cell is the name
-    (簡報, not the row 簡報修正), else a line holding the words, else a bare blank under the section it is named after."""
-    plain = lambda s: re.sub(r'\*\*|__(?!\])|`', '', s)
-    cells = lambda s: [plain(c).strip() for c in s.split('|')] if s.lstrip().startswith('|') else []
-    keys = [k for k in (anchor, label) if k]
-    for match in (lambda k, s: k in cells(s), lambda k, s: k in plain(s)):
-        for key in keys:
-            hit = next((i for i, s in enumerate(lines) if BLANK in s and match(key, s)), None)
-            if hit is not None:
-                return hit
-    for i, s in enumerate(lines):
-        if s.lstrip().startswith('#') and any(plain(s).strip('# \n') == k for k in keys):
-            for j in range(i + 1, len(lines)):
-                if lines[j].lstrip().startswith('#'):
-                    break
-                if BLANK in lines[j] and not lines[j].split(BLANK)[0].lstrip('-*#.、0123456789 ').strip():
-                    return j
-    return None
+def without_blank(md: str, at: list[tuple[int, int]]) -> str:
+    """The minutes with the blanks on some lines taken out (略過); `at`: the first and the last line of each place. A
+    blank goes with the words around it up to the next ；，。 (「；時程 [__]」), a line left with nothing goes, and a table
+    cell left with nothing stays as an empty cell. Every blank of a line goes, as its card stands for the line."""
+    lines = md.split('\n')
+    for i in sorted({i for first, last in at for i in range(first, last + 1)}, reverse=True):
+        body = lines[i]
+        while body is not None and BLANK in body:
+            body = clause_out(body, body.find(BLANK))
+        lines[i:i + 1] = [] if body is None else [body]
+    return '\n'.join(lines)
 
 
 def clause_out(body: str, k: int) -> str | None:
@@ -2627,11 +2626,35 @@ def settle_guess(job: Job, label: str, right: bool) -> list[dict]:
     return learned
 
 
+# the number of a heading and of a table row, in a line as doc_lines reads it
+NUMBERS = re.compile(r'^(?:[一二三四五六七八九十]+、|（[一二三四五六七八九十]+）|\d+[.)、] ?)|(?<=\n) \| \d+(?= \|)')
+
+
+def blank_of(x: dict, cards: list[dict], lines: list[dict]) -> tuple[list[tuple[int, int]], bool]:
+    """Where the blank of a clicked card is now (a card's `at`, or nothing), and whether it was filled in meanwhile.
+    Its line is the one with the same words, whatever the voices on it are called by now (`row`), else the one that
+    still reads as it did (`line`). When the AI put a row or a section above it, only its number is another one: that
+    line is it too, as long as no other could be. An older window sends the card's name alone."""
+    if not (x['row'] or x['line']):
+        return next((c['at'] for c in cards if nfc(c['label']) == x['item']), []), False
+    for key in ('row', 'line'):
+        if same := [u for u in lines if u[key] == x[key]]:
+            return next((u for u in same if u['line'] == x['line']), same[0])['at'], False
+    bare = {key: NUMBERS.sub('', x[key]) for key in ('row', 'line') if BLANK in x[key]}
+    may_be = {key: re.compile('(.*)'.join(re.escape(part.strip(' ')) for part in words.split(BLANK)))
+              for key, words in bare.items()}
+    fits = [u for u in lines if any(may_be[key].fullmatch(NUMBERS.sub('', u[key])) for key in bare)]
+    still = [u for u in fits if BLANK in u['text']]
+    if len(fits) == 1 and still and any(NUMBERS.sub('', fits[0][key]) == words for key, words in bare.items()):
+        return fits[0]['at'], False
+    return [], bool(fits) and not still
+
+
 def take_blanks(job: Job, blanks: list[dict], gone: list[str], failed: list[str]) -> list[dict]:
     """略過 on 待補充 items: nobody is going to fill them, so the blanks go from the minutes with the words that ask for
-    them (without_blank); `gone` gets their labels. One filled meanwhile needs nothing; one whose line got other words
-    is still to fill, so `failed` says it was not found. 復原 brings them back, unless it still has a change by Claude
-    to take back: that one stays."""
+    them (without_blank); `gone` gets their labels. One filled meanwhile needs nothing; when the line got other words
+    it may be another one by now, so nothing goes and `failed` says it was not found. 復原 brings the last one back,
+    unless it still has a change by Claude to take back: that one stays."""
     if not job.md_path:
         sys.exit(NO_FILE)
     learned = cmd_learn(job)
@@ -2641,17 +2664,17 @@ def take_blanks(job: Job, blanks: list[dict], gone: list[str], failed: list[str]
             pull(job)
         except SystemExit:
             pass
-    md = new = job.md
-    taken, lost = [], []
+    md = job.md
+    cards, lines = blank_cards(job, md)               # every click against the minutes as they are now, then all at once
+    at, last, taken, lost = [], [], [], []
     for x in blanks:
-        row = speakers.by_letter(job.dir, x['row'])
-        item = next((i for i in todo_items(job, new) if (i['row'] == row if row else nfc(i['label']) == x['item'])), None)
-        without = without_blank(new, item['label'], item['anchor']) if item else new
-        if without != new:
-            new = without
-            taken.append(item['label'])
-        elif item or row not in speakers.by_letter(job.dir, '\n'.join(b.plain for b in doc_sync.parse(new)[1])):
+        where, filled = blank_of(x, cards, lines)
+        if without_blank(md, where) != md:
+            at, last = at + where, where             # twice for two cards of one line: its blanks go once
+            taken.append(x['item'])
+        elif not filled:
             lost.append(t('quote', text=x['item']))
+    new = without_blank(md, at)
     if lost:
         failed.append(f"{t('check_missing')} {t('list_sep').join(lost)}")
     if not taken:
@@ -2662,7 +2685,7 @@ def take_blanks(job: Job, blanks: list[dict], gone: list[str], failed: list[str]
             sys.exit(why)
     before, after = job.dir / '復原.md', job.dir / '復原後.md'
     if job.state.get('undo_of') == 'blank' or not (before.is_file() and after.is_file()):
-        before.write_text(md, encoding='utf-8')
+        before.write_text(without_blank(md, [x for x in at if x not in last]), encoding='utf-8')   # all but the last
         after.write_text(new, encoding='utf-8')
         job.state['undo_of'] = 'blank'
     relearn(job, md, new)                            # not learned as the user's way of writing
@@ -2680,7 +2703,8 @@ def clicks_in(items) -> list[dict]:
     """The side panel's clicks among what the window sent; one it could not have sent is left out."""
     clicks = []
     for x in items if isinstance(items, list) else []:
-        x = {k: nfc(str(x.get(k) or '')) for k in ('kind', 'item', 'row', 'group', 'name')} if isinstance(x, dict) else {}
+        x = ({k: nfc(str(x.get(k) or '')) for k in ('kind', 'item', 'row', 'line', 'group', 'name')}
+             if isinstance(x, dict) else {})
         kind, name = x.get('kind'), x.get('name', '').strip()
         voice = bool(re.fullmatch(r'[A-Z]', x.get('group', '')))
         if (kind in CARD_CLICKS and x['item'] or kind in ('leave', 'leaveAll') and name
@@ -2796,33 +2820,48 @@ def cmd_correct(job: Job, label: str, right: str):
     ai_edit(job, request, label, settle=settle)
 
 
+def waiting_request(job: Job, x: dict):
+    """復原, or one request that still waited under 待修改, as cmd_ask_many got it."""
+    kind, text = x.get('kind'), str(x.get('text') or '').strip()
+    if kind == 'undo':
+        cmd_undo(job)
+    elif kind == 'correct':
+        cmd_correct(job, str(x.get('item') or ''), text)
+    elif kind == 'quick' and QUICK_NAMES.get(text, text) in QUICK['en']:
+        key = QUICK_NAMES.get(text, text)
+        ai_edit(job, QUICK[job.lang][key], key)
+    elif kind == 'ask' and text:
+        import references
+        pictures = [Path(p) for p in x.get('pictures') or [] if isinstance(p, str)]
+        ai_edit(job, text, text, pictures, refs=references.checked(x.get('refs') or []))
+
+
 def cmd_ask_many(job: Job, raw: str):
-    """What was still waiting when the window closed, done in this one process, which holds the meeting's turn: the
-    side panel's clicks first (clicks_in), then the requests under 待修改 in order (each {kind: ask | quick | correct,
-    text, item, pictures, refs}). One that cannot be done is passed over and the rest still go."""
+    """What was still waiting when the window closed, done in this one process, which holds the meeting's turn, in the
+    order it was sent: clicks in the side panel (clicks_in; those next to each other are saved together), 復原 and the
+    requests under 待修改 (each {kind: ask | quick | correct, text, item, pictures, refs}). One that cannot be done is
+    passed over and the rest still go. Nobody reads an answer: once the app has quit, printing one would end them all."""
+    import contextlib
+    import itertools
     try:
         items = [x for x in json.loads(raw) if isinstance(x, dict)]
     except ValueError:
         items = []
-    clicks = clicks_in(items)
-    if clicks:
-        for why in side_clicks(job, clicks)[2]:
-            job.log(me(), why)
-    for x in items:
-        job = Job(job.dir)                           # each one starts from the minutes the one before left
-        kind, text = x.get('kind'), str(x.get('text') or '').strip()
-        try:
-            if kind == 'correct':
-                cmd_correct(job, str(x.get('item') or ''), text)
-            elif kind == 'quick' and QUICK_NAMES.get(text, text) in QUICK['en']:
-                key = QUICK_NAMES.get(text, text)
-                ai_edit(job, QUICK[job.lang][key], key)
-            elif kind == 'ask' and text:
-                import references
-                pictures = [Path(p) for p in x.get('pictures') or [] if isinstance(p, str)]
-                ai_edit(job, text, text, pictures, refs=references.checked(x.get('refs') or []))
-        except SystemExit as err:
-            job.log(me(), str(err.code or ''))
+    with open(os.devnull, 'w') as nobody, contextlib.redirect_stdout(nobody), contextlib.redirect_stderr(nobody):
+        for clicked, some in itertools.groupby(items, lambda x: str(x.get('kind')) in CARD_CLICKS | PEOPLE_CLICKS):
+            for x in [list(some)] if clicked else some:
+                job = Job(job.dir)                   # each one starts from the minutes the one before left
+                try:
+                    if clicked:
+                        for why in side_clicks(job, clicks_in(x))[2]:
+                            job.log(me(), why)
+                    else:
+                        waiting_request(job, x)
+                except SystemExit as err:
+                    job.log(me(), str(err.code or ''))
+                except Exception as err:             # noqa: BLE001
+                    job.log(me(), t('unexpected', err=f'{err.__class__.__name__}: {err}'))
+    out({})
 
 
 # --- open ------------------------------------------------------------------------------------
@@ -3420,19 +3459,21 @@ NEEDS_FILE = {'attach', 'save', 'learn', 'ask', 'quick', 'undo', 'note', 'replac
 
 
 def wait_for_turn(job: Job):
-    """One command per meeting at a time; a rewrite by Claude can take minutes, so wait up to 15."""
+    """One command per meeting at a time; a rewrite by Claude can take minutes, so wait up to 15. Whoever asked first
+    goes first: macOS keeps that order for those who stand waiting, not for those who ask again and again."""
     import fcntl
-    import time
-    lock = open(job.dir / '.app.lock', 'w')
-    deadline = time.time() + (0 if os.environ.get('VINUTES_NO_WAIT') else 15 * 60)   # an agent asks again later
-    while True:
-        try:
-            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-            return lock
-        except OSError:
-            if time.time() > deadline:
-                sys.exit(t('busy_meeting'))
-            time.sleep(0.3)
+    import threading
+    if os.environ.get('VINUTES_NO_WAIT'):            # an agent asks again later
+        lock = try_turn(job)
+    else:
+        lock, got = open(job.dir / '.app.lock', 'w'), []
+        asking = threading.Thread(target=lambda: got.append(fcntl.flock(lock, fcntl.LOCK_EX)), daemon=True)
+        asking.start()
+        asking.join(15 * 60)
+        lock = lock if got else None
+    if not lock:
+        sys.exit(t('busy_meeting'))
+    return lock
 
 
 def try_turn(job: Job):

@@ -670,7 +670,8 @@ def letter(group_key: str) -> re.Pattern:
 
 # Where each voice's name was written into the minutes, as the few characters around it (人員.json "spots"), so a
 # later name for that voice changes only those places: not the same name said about someone else, not 陳怡君 when
-# the voice was 怡君. Edits elsewhere in the minutes don't move them.
+# the voice was 怡君. Edits elsewhere in the minutes don't move them. A voice without spots, or with an empty list
+# (v0.4.44 wrote those), has places nobody knows of; null: the user picked its name, and it stands nowhere.
 SPOT = 10
 
 
@@ -714,22 +715,27 @@ def _whole_name(md: str, name: str, others=()) -> list[int]:
     return at
 
 
+def own_places(md: str, group_key: str, name: str, names: dict, spots: dict, others=()) -> list[int]:
+    """Where a voice's own name stands in the minutes: at its spots. When those are not known (the AI wrote the name
+    itself: a voice Vinutes knew, a guess; or older minutes) wherever the name stands as a name of its own, unless
+    another voice goes by it too. Once the user picked the name they are known, if only to be none: picked by mistake,
+    the lines about that person stay theirs."""
+    at = _found(md, name, spots.get(group_key))
+    if not at and spots.get(group_key, []) == [] and name not in [n for g, n in names.items() if g != group_key]:
+        at = _whole_name(md, name, others)
+    return at
+
+
 def name_voice(job: Path, md: str, group_key: str, before: str, after: str, others=(), guess: bool = False) -> str:
     """The minutes with a voice called `after` where it was 講者 X or `before`; remembered in 人員.json. Only the
-    voice's own places change: its letter, else the spots where its name was written. When those are not known (the AI
-    wrote the name itself: a voice Vinutes knew, a `guess`; or older minutes) the name is changed wherever it stands as
-    a name of its own, unless another voice goes by it too. They are known, if only to be none, once the user picked
-    the name: picked by mistake, the lines about that person stay theirs."""
+    voice's own places change: its letter and own_places(). `guess`: the AI's name for it, not the user's."""
     data = _people_file(job)
     names = {g: n for g, n in (data.get('speakers') or {}).items() if isinstance(n, str)}
     spots = data.get('spots') if isinstance(data.get('spots'), dict) else {}
     others_at = {g: _found(md, n, spots.get(g)) for g, n in names.items() if g != group_key}
     edits = [(m.start(), m.end()) for m in letter(group_key).finditer(md)]
     if before and before != after:
-        own = _found(md, before, spots.get(group_key))
-        if not own and group_key not in spots and before not in [n for g, n in names.items() if g != group_key]:
-            own = _whole_name(md, before, others)
-        edits += [(i, i + len(before)) for i in own]
+        edits += [(i, i + len(before)) for i in own_places(md, group_key, before, names, spots, others)]
     edits = sorted(set(edits))
     kept = [e for k, e in enumerate(edits) if k == 0 or e[0] >= edits[k - 1][1]]   # no two over each other
     parts, last, mine, shift = [], 0, [], []
@@ -741,15 +747,18 @@ def name_voice(job: Path, md: str, group_key: str, before: str, after: str, othe
     new = ''.join(parts) + md[last:]
     moved = lambda i: i + sum(d for end, d in shift if end <= i)   # noqa: E731
     unnamed = bool(letter(group_key).fullmatch(after))
-    was = spots.get(group_key)
-    spots = {g: [_spot(new, moved(i), len(names[g])) for i in at] or spots[g] for g, at in others_at.items() if g in spots}
+    was = spots.get(group_key, [])
+    spots = {g: [_spot(new, moved(i), len(names[g])) for i in others_at.get(g, [])] or at
+             for g, at in spots.items() if g != group_key}    # also of a voice taken off, for when it is put back
     if unnamed:                                       # back to 講者 X: nothing left to remember for this voice
         names.pop(group_key, None)
     elif after:
         names[group_key] = after
         at = [_spot(new, i, len(after)) for i in mine] or was
-        if at or not guess and before != after:
-            spots[group_key] = at or []
+        if at == [] and not guess and before != after:
+            at = None                                 # the user picked it, and it stands nowhere
+        if at != []:
+            spots[group_key] = at
     data['speakers'], data['spots'] = names, spots
     (job / '人員.json').write_text(json.dumps(data, ensure_ascii=False, indent=1), encoding='utf-8')
     return new
@@ -763,22 +772,49 @@ def named_letters(job: Path, text: str) -> str:
     return text
 
 
-def by_letter(job: Path, text: str) -> str:
-    """Words of the minutes with each voice as its letter, whatever name it goes by now: a card drawn before a voice
-    got another name still points at its line. Voices with one name are one person, the first letter's."""
-    from briefs import nfc
-    names = {g: nfc(n) for g, n in (_people_file(job).get('speakers') or {}).items() if isinstance(n, str) and n}
-    first = {n: g for g, n in sorted(names.items(), reverse=True)}
-    text = nfc(text)
-    for name in sorted(first, key=len, reverse=True):
-        for at in reversed(_whole_name(text, name)):
-            text = text[:at] + f'Speaker {first[name]}' + text[at + len(name):]
-    return letter('([A-Z])').sub(lambda m: f"Speaker {first.get(names.get(m[1] or m[2]), m[1] or m[2])}", text)
+# A voice's places while the minutes are read for the side panel: its letter and the words there, between two characters
+# no text has.
+MARKED = re.compile('\ue000([A-Z])([^\ue001]*)\ue001')
+
+
+def mark_voices(job: Path, md: str, called: dict, others=()) -> str:
+    """The minutes with every place that is a voice's marked: 講者 X, and own_places() of the name the minutes use for
+    it (`called`). with_letters() then reads them the same whatever name the voice goes by."""
+    data = _people_file(job)
+    names = {g: n for g, n in (data.get('speakers') or {}).items() if isinstance(n, str)}
+    spots = data.get('spots') if isinstance(data.get('spots'), dict) else {}
+    places = [(m.start(), m.end(), m[1] or m[2]) for m in letter('([A-Z])').finditer(md)]
+    for g, name in called.items():
+        places += [(i, i + len(name), g) for i in own_places(md, g, name, names, spots, others)] if name else []
+    parts, last = [], 0
+    for start, end, g in sorted(places, key=lambda p: (p[0], -p[1], p[2])):
+        if start >= last:                             # no two over each other
+            parts += [md[last:start], f'\ue000{g}{md[start:end]}\ue001']
+            last = end
+    return ''.join(parts) + md[last:]
+
+
+def with_letters(marked: str) -> str:
+    return MARKED.sub(r'Speaker \1', marked)
+
+
+LINE_MARK = re.compile(r'\s*(?:[-*+]\s+|\d+[.)]\s+|\|\s*\d+\s*(?=\|))?')    # a list mark, or a table row's number
+
+
+def _once(lines: list[str]) -> dict:
+    """{a line without its mark: where that starts}; a line that is there twice is left out."""
+    found, at = {}, 0
+    for line in lines:
+        mark = LINE_MARK.match(line).end()
+        found.setdefault(line[mark:], []).append(at + mark)
+        at += len(line)
+    return {words: where[0] for words, where in found.items() if len(where) == 1}
 
 
 def keep_spots(job: Path, old: str, new: str):
     """The minutes get other words: a voice's name in them is remembered by what stands around it now too, or a later
-    name for that voice would miss it. The old spots stay, for when the words come back."""
+    name for that voice would miss it. A line that moved, or a table row with another number, takes its places along.
+    The old spots stay, for when the words come back."""
     data = _people_file(job)
     names, spots = data.get('speakers'), data.get('spots')
     if old == new or not isinstance(names, dict) or not isinstance(spots, dict):
@@ -786,19 +822,21 @@ def keep_spots(job: Path, old: str, new: str):
     places = [(g, len(n), at) for g, n in names.items() if isinstance(n, str) for at in _found(old, n, spots.get(g))]
     if not places:
         return
-    a, b = old.splitlines(keepends=True), new.splitlines(keepends=True)
-    same, i, j = [], 0, 0                             # what both texts have: where in old, where in new, how long
+    a, b = ([f'{line}\n' for line in text.split('\n')] for text in (old, new))
+    same, alike, i, j = [], [], 0, 0                  # what both texts have: where in old, where in new, how long
     for tag, i1, i2, j1, j2 in difflib.SequenceMatcher(None, a, b, autojunk=False).get_opcodes():
         x, y = ''.join(a[i1:i2]), ''.join(b[j1:j2])
         if tag == 'equal':
             same.append((i, j, len(x)))
         elif tag == 'replace':
-            same += [(i + p, j + q, n) for p, q, n in
-                     difflib.SequenceMatcher(None, x, y, autojunk=False).get_matching_blocks()]
+            alike += [(i + p, j + q, n) for p, q, n in
+                      difflib.SequenceMatcher(None, x, y, autojunk=False).get_matching_blocks()]
         i, j = i + len(x), j + len(y)
+    now = _once(b)
+    both = same + [(at, now[words], len(words)) for words, at in _once(a).items() if words in now] + alike
     grew = False
     for g, size, at in places:
-        to = next((q + at - p for p, q, n in same if p <= at and at + size <= p + n), None)
+        to = next((q + at - p for p, q, n in both if p <= at and at + size <= p + n), None)
         if to is not None and _spot(new, to, size) not in spots[g]:
             spots[g].append(_spot(new, to, size))
             grew = True

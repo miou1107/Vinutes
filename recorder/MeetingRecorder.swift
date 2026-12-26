@@ -1908,20 +1908,20 @@ final class ManagerWindow: NSObject, NSWindowDelegate, WKNavigationDelegate, WKU
             app(["resolve", dir.path, args["comment"] as? String ?? ""], done)
         case "side":
             // what was clicked in the side panel (待處理, 人員), saved together
-            let clicks = sideClicks(args["items"])
+            let clicks = (args["items"] as? [[String: Any]] ?? []).compactMap { sideClick($0) }
             guard !clicks.isEmpty, let data = try? JSONSerialization.data(withJSONObject: clicks),
                   let json = String(data: data, encoding: .utf8) else { return done(false, ["message": tr("err.tryAgain")]) }
             app(["side", dir.path, json], done)
         case "askMany":
-            // what was still waiting when the window closed, done one after another without it: the side panel's
-            // clicks, then the requests under 待修改
-            var items: [[String: Any]] = sideClicks(args["items"])
-            for item in args["items"] as? [[String: Any]] ?? [] {
+            // what was still waiting when the window closed, done one after another without it, in the order it was
+            // sent: the side panel's clicks, 復原 and the requests under 待修改
+            let items: [[String: Any]] = (args["items"] as? [[String: Any]] ?? []).compactMap { item in
                 let kind = item["kind"] as? String ?? ""
-                guard ["ask", "quick", "correct"].contains(kind) else { continue }
-                items.append(["kind": kind, "text": item["text"] as? String ?? "", "item": item["item"] as? String ?? "",
-                              "pictures": (item["pictures"] as? [String] ?? []).filter { picked.contains($0) },
-                              "refs": handed(item["refs"])])
+                if kind == "undo" { return ["kind": kind] }
+                guard ["ask", "quick", "correct"].contains(kind) else { return sideClick(item) }
+                return ["kind": kind, "text": item["text"] as? String ?? "", "item": item["item"] as? String ?? "",
+                        "pictures": (item["pictures"] as? [String] ?? []).filter { picked.contains($0) },
+                        "refs": handed(item["refs"])]
             }
             guard !items.isEmpty, let data = try? JSONSerialization.data(withJSONObject: items),
                   let json = String(data: data, encoding: .utf8) else { return done(true, [:]) }
@@ -2415,28 +2415,28 @@ final class ManagerWindow: NSObject, NSWindowDelegate, WKNavigationDelegate, WKU
         }
     }
 
-    /// The side panel's clicks, as minutes_app.py takes them: 確認無誤 and 略過 on a card (its words), a voice (a
-    /// letter) named, taken off or put back, a person or everyone who did not speak taken off. Anything else is left out.
-    func sideClicks(_ raw: Any?) -> [[String: String]] {
-        (raw as? [[String: Any]] ?? []).compactMap { click in
-            let kind = click["kind"] as? String ?? "", item = click["item"] as? String ?? ""
-            let name = (click["name"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
-            let group = click["group"] as? String ?? ""
-            let voice = group.range(of: #"^[A-Z]$"#, options: .regularExpression) != nil
-            switch kind {
-            case "confirm", "skip", "blank":
-                return item.isEmpty ? nil : ["kind": kind, "item": item, "row": click["row"] as? String ?? ""]
-            case "speaker":
-                return voice && !name.isEmpty && name.count <= 30 ? ["kind": kind, "group": group, "name": name] : nil
-            case "drop", "back":
-                return voice ? ["kind": kind, "group": group] : nil
-            case "leave":
-                return name.isEmpty ? nil : ["kind": kind, "name": name]
-            case "leaveAll":                             // the names its dialog counted, one per line
-                return name.isEmpty ? nil : ["kind": kind, "name": name]
-            default:
-                return nil
-            }
+    /// One of the side panel's clicks, as minutes_app.py takes it: 確認無誤 or 略過 on a card (its words, and the line
+    /// it is about), a voice (a letter) named, taken off or put back, a person or everyone who did not speak taken
+    /// off. nil for anything else.
+    func sideClick(_ click: [String: Any]) -> [String: String]? {
+        let kind = click["kind"] as? String ?? "", item = click["item"] as? String ?? ""
+        let name = (click["name"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        let group = click["group"] as? String ?? ""
+        let voice = group.range(of: #"^[A-Z]$"#, options: .regularExpression) != nil
+        switch kind {
+        case "confirm", "skip", "blank":
+            return item.isEmpty ? nil : ["kind": kind, "item": item, "row": click["row"] as? String ?? "",
+                                         "line": click["line"] as? String ?? ""]
+        case "speaker":
+            return voice && !name.isEmpty && name.count <= 30 ? ["kind": kind, "group": group, "name": name] : nil
+        case "drop", "back":
+            return voice ? ["kind": kind, "group": group] : nil
+        case "leave":
+            return name.isEmpty ? nil : ["kind": kind, "name": name]
+        case "leaveAll":                                 // the names its dialog counted, one per line
+            return name.isEmpty ? nil : ["kind": kind, "name": name]
+        default:
+            return nil
         }
     }
 

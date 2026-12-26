@@ -97,7 +97,7 @@ def tokens(name: str) -> set[str]:
 
 
 def local_parts(address: str) -> list[str]:
-    """The pieces of an address's own name a person may be called by: pitt@… -> pitt; eric.hsu@… -> eric.hsu, eric,
+    """The pieces of an address's own name a person may be called by: dean@… -> dean; hugo.hsu@… -> hugo.hsu, hugo,
     hsu. The whole piece before @ and the parts a dot, dash or underscore splits it into (one character is dropped)."""
     local = (address or '').split('@')[0].casefold()
     out = [local] if len(local) >= 2 else []
@@ -113,7 +113,7 @@ def _aliases() -> dict[str, str]:
 
 def learn_alias(name: str, address: str):
     """Keep this name as a shortcut to this exact address (the user picked it in the mail sheet and sent): next time
-    the name resolves straight to it, even when two people's addresses start the same way (two Erics)."""
+    the name resolves straight to it, even when two people's addresses start the same way (two Hugos)."""
     address = (address or '').strip().lower()
     key = ' '.join((name or '').split()).casefold()
     if not ADDRESS.match(address) or len(key) < 2 or key == address:   # a bare address typed as its own name is not an alias
@@ -137,16 +137,16 @@ def address_of(name: str) -> str:
     (Amy（悠遊卡）, 陳小姐（台灣 PASS）) is an explanation of which person, so only the whole name counts.
 
     An address the user settled by sending (learn_alias) wins first. Then a contact called this by its display name
-    (許志明 Evan). Only when the display names know nobody of this name is the address's own name tried (Pitt finds
-    pitt@…, Sophie finds sophiehuang@…), so a clear name match is never upset by an address that merely starts the
+    (許志明 Evan). Only when the display names know nobody of this name is the address's own name tried (Dean finds
+    dean@…, Rosa finds rosahuang@…), so a clear name match is never upset by an address that merely starts the
     same way. Either way, more than one match leaves '' for the user to pick."""
     whole = ' '.join((name or '').split()).casefold()
     if len(whole) < 2:
         return ''
     # the name as a whole, and the part outside a nickname bracket, are the specific keys; the nickname inside and
     # the other parts of the name only broaden the search when the specific keys find nobody, so a clear name match
-    # (林岳穎) is never tied by a nickname a second person shares (phoebe). A bracket whose inside is not a nickname
-    # (Amy（悠遊卡）, 林采瑤(采瑤)) is an explanation of which person: only the whole name counts.
+    # (吳雅婷) is never tied by a nickname a second person shares (lena). A bracket whose inside is not a nickname
+    # (Amy（悠遊卡）, 林思妤(思妤)) is an explanation of which person: only the whole name counts.
     m = ALIAS.match(whole)
     nickname = bool(m and re.fullmatch(r"[a-z0-9.'-]+", m.group('inside')))
     specific = {whole}

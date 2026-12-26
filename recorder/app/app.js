@@ -125,14 +125,13 @@ const S = {
   busyText: '',              // the key of what the line above the box says while busy ('' = Claude is rewriting)
   sending: false,            // a sentence is on its way while the user's own edits are saved: a second Enter waits
   work: {},                  // meeting id → { now, waits }: the request the AI is on and the ones sent after it
-  peopleLater: {},           // meeting id → { voice: name } picked under 人員 while the AI rewrote it, on its way in
-  peopleSending: {},         // meeting id → { group, name } of the one on its way now
+  side: {},                  // meeting id → { now, waits }: the side panel's clicks being saved, and the ones after them
+  sideAt: 0,                 // when the last of them was made
   pics: [],                  // pictures pasted or picked beside the box, for the AI to look at with the next sentence
   refs: [],                  // files and links picked with ＋ beside the box, for the AI to read with the next sentence
   askedPic: '',              // the picture that went with the last answered sentence, shown small beside it
   fixing: '', fixText: '', fixFocus: false, fixPick: false,   // the 待確認 item open to type what it should be: its label, the text
-  railLate: false,           // the side panel has news it held back while a Fix box had the keyboard
-  skipping: new Set(),       // 待確認 items skipped whose answer has not come back (it waits for the AI's turn)
+  railLate: false,           // the side panel has news it held back while the user was typing or picking in it
   setupSeq: 0,               // goes up with every click in 環境設定自檢: an older answer is not shown
   att: null,                 // 加入會議附件 open: { items: [{kind, path, url, name, note}], urlOpen, busy, err }
   urlOpen: false, menuOpen: false,
@@ -145,7 +144,7 @@ const S = {
   docFailed: false,          // the Doc did not load for this meeting: the preview shows instead
   refreshing: null,          // {id, p}: a refresh on its way, what was typed in the Doc coming into the side panel
   docWarning: '',            // what the last refresh said, kept apart from what opening the meeting said
-  editSeq: 0,                // counts changes made here (confirm, Claude, undo), so an older refresh never undoes one
+  editSeq: 0,                // counts changes made here (a click, Claude, undo), so an older refresh never undoes one
   version: null,             // {version, newest, update}: the list's corner
   recording: false,          // a recording runs: 版本更新 waits for it to end
   updating: false,           // 版本更新 was pressed: the app is about to close and open again
@@ -195,13 +194,12 @@ function refreshDoc(id = S.sel, again = false) {
     if (r.busy || S.sel !== id || !S.d || !docsMode()) return;
     const seen = () => JSON.stringify([S.d.todo, S.d.check, S.d.log, S.d.attendees, S.d.people, S.d.speakers, S.d.silent, S.d.calendar, S.d.score]);
     const before = seen();
-    if (seq === S.editSeq) { S.d.todo = r.todo || []; S.d.check = checkShown(r.check, id); }   // not over a confirm made meanwhile
+    if (seq === S.editSeq) {                         // not over a click saved meanwhile
+      S.d.todo = r.todo || []; S.d.check = r.check || [];
+      for (const k of ['people', 'speakers', 'silent', 'calendar']) if (r[k]) S.d[k] = r[k];
+    }
     if (r.attendees) S.d.attendees = r.attendees;
     if (r.attachments) setAttachments(r.attachments);
-    if (r.people && !S.peopleBusy) S.d.people = r.people;
-    if (r.speakers && !S.peopleBusy) S.d.speakers = r.speakers;
-    if (r.silent && !S.peopleBusy) S.d.silent = r.silent;
-    if (r.calendar && !S.peopleBusy) S.d.calendar = r.calendar;
     S.d.log = r.log || [];
     if ('score' in r && JSON.stringify(r.score) !== JSON.stringify(S.d.score)) {
       S.d.score = r.score;
@@ -210,11 +208,7 @@ function refreshDoc(id = S.sel, again = false) {
     if ('can_undo' in r && !S.busy && !aiBusy(id)) S.canUndo = !!r.can_undo;
     if (r.learned && r.learned.length) { S.learned.push(...r.learned); renderLearned(); }
     if ((r.warning || '') !== S.docWarning) { S.docWarning = r.warning || ''; renderBanners(); }
-    // while a Fix box has the keyboard (an input method may be picking a word) the panel waits for the next round;
-    // with the box open but the keyboard elsewhere it is drawn again, the box with what was typed
-    if ((seen() !== before || S.railLate) && !S.pickOpen) {
-      if (S.fixing && S.fixFocus) S.railLate = true; else { S.railLate = false; renderRail(); }
-    }
+    if (seen() !== before || S.railLate) railNews();
   }).catch(() => {}).finally(() => { if (S.refreshing && S.refreshing.p === p) S.refreshing = null; });
   S.refreshing = { id, p };
   return p;
@@ -612,10 +606,11 @@ async function select(id) {
   }
   S.sel = id;
   S.d = null; S.loadError = ''; S.cfocus = null; S.resolved = new Set(); S.tab = null; S.tabBeforeScore = null;
-  S.busy = false; S.asked = ''; S.askedQuick = ''; S.said = ''; S.canUndo = false; S.learned = []; S.learnOpen = false; S.learnShown = 0; S.learnHidden = false; S.learnHover = false; S.alert = null;
+  S.busy = sideClicks(id).some((x) => x.kind === 'undo');    // left while its 復原 was on the way
+  S.asked = ''; S.askedQuick = ''; S.said = ''; S.canUndo = false; S.learned = []; S.learnOpen = false; S.learnShown = 0; S.learnHidden = false; S.learnHover = false; S.alert = null;
   S.pickOpen = null; S.pickTyping = null; S.peopleTyped = ''; clearTimeout(S.peopleStop); S.peoplePlay = null; S.pmenu = null;
   S.tagAdding = false;
-  S.att = null; S.refs = []; S.pics = []; S.askedPic = ''; S.fixing = ''; S.skipping = new Set(); S.urlOpen = false; S.menuOpen = false;
+  S.att = null; S.refs = []; S.pics = []; S.askedPic = ''; S.fixing = ''; S.urlOpen = false; S.menuOpen = false;
   S.dirty = false; S.saveText = ''; S.saveErr = false;
   S.docFailed = false; S.docWarning = ''; S.reloadDoc = false;
   clearTimeout(S.bannerTimer); S.banner = null;
@@ -627,7 +622,6 @@ async function select(id) {
     const d = await call('open', { id });
     if (S.sel !== id) return;
     S.d = d;
-    S.d.check = checkShown(d.check, id);           // a correction still on its way keeps its card off
     S.shown = d.shown || '';
     S.canUndo = !!d.can_undo;
     S.learned = d.learned || [];
@@ -661,21 +655,29 @@ async function leave() {
 function learnLater(id) { call('learn', { id }).catch(() => {}); }
 window.beforeClose = async () => {
   await flush();
-  // what still waits under 待修改, and the voices named meanwhile, is done without the window, in order, after what
-  // the AI is on now
-  for (const id of new Set([...Object.keys(S.work), ...Object.keys(S.peopleLater)])) {
+  // the side panel's clicks not sent yet, and what still waits under 待修改, are done without the window, in order,
+  // after what is on its way now: a batch of clicks is waited for, as two that wait for the meeting go in any order
+  const handed = [];
+  for (const id of new Set([...Object.keys(S.side), ...Object.keys(S.work)])) {
+    const side = S.side[id] || { now: [], waits: [] };
     const w = S.work[id] || { waits: [] };
-    const items = namesLeft(id).concat(w.waits.map((q) => (q.correct ? { kind: 'correct', item: q.correct.label, text: q.correct.value }
+    const items = side.waits.map(clickOut).concat(w.waits.map((q) => (q.correct ? { kind: 'correct', item: q.correct.label, text: q.correct.value }
       : q.quick ? { kind: 'quick', text: q.quick } : { kind: 'ask', text: q.text, pictures: q.pics.map((x) => x.path),
         refs: refsOut(q.refs) })));
+    side.waits = [];
     w.waits = [];
-    delete S.peopleLater[id];
-    if (items.length) call('askMany', { id, items }).catch(() => {});
+    if (!side.now.length) delete S.side[id];
+    if (!w.now) delete S.work[id];
+    const hand = () => { if (items.length) call('askMany', { id, items }).catch(() => {}); };
+    if (items.length && side.now.length) {
+      handed.push(Promise.race([side.sent, new Promise((ok) => setTimeout(ok, 5000))]).catch(() => {}).then(hand));
+    } else hand();
   }
   if (docsMode()) {
     await new Promise((r) => setTimeout(r, 1500));   // Google saves the last words typed into the Doc first
     await refreshDoc(S.sel, true);
   } else if (S.d && S.sel) learnLater(S.sel);
+  await Promise.all(handed);
   return true;
 };
 
@@ -1302,8 +1304,8 @@ function afterEdit(r) {
   if (r.people) S.d.people = r.people;
   if (r.speakers) S.d.speakers = r.speakers;
   if (r.calendar) S.d.calendar = r.calendar;
-  if (r.check) S.d.check = checkShown(r.check);
-  if (r.todo) { S.d.todo = r.todo; renderFoot(); renderRail(); }
+  if (r.check) S.d.check = r.check;
+  if (r.todo) { S.d.todo = r.todo; railNews(); }
   if ('can_undo' in r) S.canUndo = !!r.can_undo;
   if (r.reload_doc) placeDoc(true);                 // the whole Doc was uploaded again: the one shown loads again
   if (r.learned && r.learned.length) { S.learned.push(...r.learned); renderLearned(); }
@@ -1337,8 +1339,11 @@ async function savedFirst() {
 function jumpTo(item) {
   const el = docEl();
   const blocks = [...el.querySelectorAll('p, li, tr, h1, h2, h3')];
-  const hit = blocks.find((b) => b.textContent.includes(item.anchor) && b.querySelector('.blank'))
-           || blocks.find((b) => b.textContent.includes(item.anchor));
+  const named = blocks.filter((b) => b.textContent.includes(item.anchor) && b.querySelector('.blank'));
+  const own = named.filter((b) => !named.some((x) => x !== b && b.contains(x)));       // a list item, not the one it is in
+  // of the lines with these words, the one this card is for
+  const lines = [...new Set((S.d.todo || []).filter((x) => x.anchor === item.anchor).map((x) => x.line))];
+  const hit = own[lines.indexOf(item.line)] || own[0] || blocks.find((b) => b.textContent.includes(item.anchor));
   const target = hit ? (hit.querySelector('.blank') || hit) : el.querySelector('.blank');
   const prompt = $('#promptInput');
   if (prompt) prompt.value = t('fill_prefix', item.label);
@@ -1366,7 +1371,16 @@ function jumpTo(item) {
 
 function openComments() { return (S.d.comments || []).filter((c) => !S.resolved.has(c.n)); }
 
+// what came in by itself (a refresh, an answer): the cards are drawn again, but not under the user's hands: typing in
+// one (修改: an input method may be picking a word), a menu of 人員 open, the mouse held down on one (drawn again, it
+// would lose its click). Then they wait for what the user does next, or for the next refresh
+function railNews() {
+  S.railLate = !!(S.pickOpen || (S.fixing && S.fixFocus) || $('#rail:active, #foot:active'));
+  if (!S.railLate) { renderRail(); renderFoot(); }
+}
+
 function renderRail() {
+  S.railLate = false;
   const el = $('#rail');
   if (!el) return;
   if (docsMode()) return renderDocsRail(el);
@@ -1410,16 +1424,14 @@ function renderRail() {
 // own comments)
 function renderDocsRail(el) {
   const d = S.d;
-  const todo = d.todo || [];
-  const all = d.check || [];
+  const now = sideNow();
+  const todo = now.todo;
   // guesses about who a voice is go under 人員, with that voice; 待處理 has the blanks and the words heard
   const voiced = (c) => c.speaker && (d.voices || []).some((v) => v.group === c.speaker);
-  const people = all.filter(voiced);
-  const check = all.filter((c) => !voiced(c));
+  const people = now.check.filter(voiced);
+  const check = now.check.filter((c) => !voiced(c));
   const waiting = todo.length + check.length;
-  const shown = d.speakers || {};
-  const later = S.peopleLater[S.sel] || {};
-  const unnamed = (d.voices || []).filter((v) => !(later[v.group] || v.name || shown[v.group])).length;   // voices nobody is picked for
+  const unnamed = now.voices.filter((v) => !now.who(v)).length;   // voices nobody is picked for
   const tabs = ['todo', 'people', 'log', ...(d.score ? ['score'] : [])];
   const tab = tabs.includes(S.tab) ? S.tab : (waiting ? 'todo' : unnamed ? 'people' : 'log');
   const pick = (t) => () => { S.railOpen = true; S.tab = t; renderRail(); };
@@ -1449,7 +1461,9 @@ function renderDocsRail(el) {
             : `<div class="acts"><button class="okc2" data-c="${i}">${ICON.checkSmall}<span>${esc(t('looks_right'))}</span></button>
               <button class="fixb" data-fix="${i}">${esc(t('fix'))}</button><button class="fixb ghost" data-skip="${i}">${esc(t('skip'))}</button></div>`}</div>`).join('')
       : `<div class="empty">${esc(t('nothing_to_handle'))}</div>`)
-    : tab === 'people' ? peopleHTML(people) : tab === 'score' ? scoreHTML(d.score) : logHTML(d.log || []);
+    : tab === 'people' ? peopleHTML(people, now) : tab === 'score' ? scoreHTML(d.score) : logHTML(d.log || []);
+  const was = $('#railbody');                      // the same list drawn again stays where it was scrolled to
+  const at = was && was.dataset.of === `${S.sel} ${tab}` ? was.scrollTop : 0;
   el.innerHTML = `
     <div class="railhead">
       <div class="tabs" role="tablist">
@@ -1461,7 +1475,8 @@ function renderDocsRail(el) {
       <span style="flex:1"></span>
       <button class="iconbtn" id="collapse" title="${esc(t('collapse'))}" aria-label="${esc(t('collapse'))}">${ICON.collapse}</button>
     </div>
-    <div class="railbody" id="railbody">${body}</div>`;
+    <div class="railbody" id="railbody" data-of="${esc(S.sel)} ${tab}">${body}</div>`;
+  $('#railbody').scrollTop = at;
   $('#tabF').addEventListener('click', pick('todo'));
   $('#tabP').addEventListener('click', pick('people'));
   $('#tabL').addEventListener('click', pick('log'));
@@ -1473,84 +1488,160 @@ function renderDocsRail(el) {
     el.querySelectorAll('.todo').forEach((b) => b.addEventListener('click', (e) => {
       if (e.target.closest('[data-skipt]')) return;
       const item = todo[Number(b.dataset.t)];
-      const answering = !S.busy;                     // the box takes the question only when nothing is running
-      showInDoc(item.find, true, answering);         // and then the keyboard stays there, ready for the answer
+      showInDoc(item.find, true, true);              // the keyboard stays in the box, which has the question ready
       askAbout(item);
     }));
-    el.querySelectorAll('[data-skipt]').forEach((b) => b.addEventListener('click', () => skipBlank(todo[Number(b.dataset.skipt)])));
+    el.querySelectorAll('[data-skipt]').forEach((b) => b.addEventListener('click', () => sideClick({ kind: 'blank', card: todo[Number(b.dataset.skipt)] })));
     el.querySelectorAll('.card.guess .text').forEach((x, i) => x.addEventListener('click', () => showInDoc(check[i].find)));
-    el.querySelectorAll('.okc2[data-c]').forEach((b) => b.addEventListener('click', () => { b.disabled = true; confirmCheck(check[Number(b.dataset.c)]); }));
+    el.querySelectorAll('.okc2[data-c]').forEach((b) => b.addEventListener('click', () => sideClick({ kind: 'confirm', card: check[Number(b.dataset.c)] })));
     wireFix(el, check, renderRail);
   }
-  if (tab === 'people') wirePeople(el);
+  if (tab === 'people') wirePeople(el, now.voices);
+}
+
+// --- clicks in the side panel ----------------------------------------------------------------
+
+// Every click under 待處理 and 人員 shows at once and is saved in the background (Vin 2026-12-26: he had to wait for
+// each one). The first goes on its way at once, where it may have to wait for the AI; what is clicked meanwhile goes
+// together in the next one. The lists in S.d stay as the server last sent them: sideNow() is what the panel shows.
+function sideClick(click) {
+  S.sideAt = Date.now();
+  const id = S.sel;
+  const q = S.side[id] || (S.side[id] = { now: [], waits: [] });
+  if (click.kind === 'speaker') q.waits = q.waits.filter((x) => x.kind !== 'speaker' || x.group !== click.group);   // only its last name
+  q.waits.push(click);
+  S.editSeq++;                                     // a refresh already on its way does not have this one
+  renderRail(); renderFoot();
+  runNext(id);
+}
+
+// when a card goes the next one moves under the pointer: the second half of a double click is not meant for it
+document.addEventListener('click', (e) => {
+  if (Date.now() - S.sideAt < 300 && e.target.closest('#rail, #foot')) { e.stopPropagation(); e.preventDefault(); }
+}, true);
+
+async function saveSide(id) {
+  const q = S.side[id];
+  const at = q.waits.findIndex((x) => x.kind === 'undo');
+  q.now = q.waits.splice(0, at < 0 ? q.waits.length : at || 1);      // 復原 goes on its own, in its place among them
+  const undo = q.now[0].kind === 'undo';
+  const go = () => {
+    if (undo && S.sel === id && S.dirty) { showAlert(t('save_first')); return null; }     // what was typed did not save
+    return undo ? call('undo', { id }) : call('side', { id, items: q.now.map(clickOut) });
+  };
+  let r = null, why = '';
+  try {
+    // words typed into the preview before the click go in before it
+    q.sent = S.sel === id && (S.dirty || S.saving) ? flush().then(go) : go();
+    r = await q.sent;
+    if (r) why = [...new Set(r.failed || [])].join(' ');
+  } catch (e) { why = e.message; }
+  q.now = [];
+  if (!q.waits.length) delete S.side[id];
+  if (undo && S.sel === id) { undone(r, why); why = ''; }
+  else if (S.sel === id && S.d) {                  // what could not be saved is back where it was
+    if (r) { peopleDone(r); renderLearned(); } else railNews();
+  }
+  if (why) showAlert(why);
+  runNext(id);
+}
+
+const sideClicks = (id = S.sel) => (S.side[id] ? [...S.side[id].now, ...S.side[id].waits] : []);
+// one of them still changes the minutes or who was there (確認無誤 and 略過 on a guess only take the card off)
+const sideChanges = (id = S.sel) => sideClicks(id).some((x) => x.kind !== 'confirm' && x.kind !== 'skip');
+const clickOut = ({ kind, card, group, name }) => (card ? { kind, item: card.label, anchor: card.anchor, row: card.row, line: card.line, like: card.like } : { kind, group, name });
+
+// the side panel's lists with every click and every 修改 already done, saved or not
+function sideNow() {
+  const d = S.d;
+  const w = S.work[S.sel] || { now: null, waits: [] };
+  const now = { todo: [...(d.todo || [])], check: [...(d.check || [])], voices: [...(d.voices || [])],
+                off: [...(d.voices_off || [])], people: [...(d.people || [])], silent: [...(d.silent || [])], names: {} };
+  const take = (list, same) => { const i = list.findIndex(same); return i < 0 ? null : list.splice(i, 1)[0]; };
+  now.who = (v) => now.names[v.group] || v.name || (d.speakers || {})[v.group] || '';
+  for (const { kind, card, group, name } of sideClicks()) {
+    if (kind === 'undo') continue;                 // what it brings back shows once it is there
+    if (kind === 'blank') {                        // every card for its line: all the blanks on it go (blank_of in minutes_app.py)
+      const rows = now.todo.filter((x) => x.row === card.row), same = rows.filter((x) => x.line === card.line);
+      const read = same.length ? same : rows.length ? rows : now.todo.filter((x) => x.line === card.line);
+      // or its line reads another way by now: the one of that name that was not there
+      const gone = read.length ? read : now.todo.filter((x) => x.label === card.label && !(card.like || []).includes(x.key));
+      now.todo = now.todo.filter((x) => !gone.includes(x));
+    } else if (card) take(now.check, (x) => x.label === card.label);
+    else if (kind === 'speaker') { now.names[group] = name; take(now.silent, (n) => n === name); }
+    else if (kind === 'leave' || kind === 'leaveAll') for (const n of name.split('\n')) { take(now.silent, (x) => x === n); take(now.people, (x) => x === n); }
+    else {                                         // a voice taken off (drop) or put back
+      const [from, to] = kind === 'drop' ? [now.voices, now.off] : [now.off, now.voices];
+      const v = take(from, (x) => x.group === group);
+      const at = v ? to.findIndex((x) => x.minutes < v.minutes) : -1;      // most talk first, as the server lists them
+      if (v) to.splice(at < 0 ? to.length : at, 0, v);
+      const spoke = new Set(now.voices.map(now.who));      // whoever has no voice left did not speak
+      if (v) now.silent = now.people.filter((n) => (now.silent.includes(n) || n === now.who(v)) && !spoke.has(n));
+    }
+  }
+  for (const q of [w.now, ...w.waits]) if (q && q.card) take(now.check, (x) => x.label === q.card.label);
+  return now;
 }
 
 // 人員: one card per voice in the recording, with a menu to pick who it is. The menu starts on the name the minutes
 // use (the AI's guess, put in after the write-up); picking someone puts that name in the minutes at once and
 // remembers the voice. The people invited who did not speak are listed under it (Vin 2026-10-17).
-function peopleHTML(people) {
+function peopleHTML(guesses, now) {
   const d = S.d;
-  const voices = d.voices || [];
-  const shown = d.speakers || {};
-  const later = S.peopleLater[S.sel] || {};        // picked while the AI rewrites: goes in after it
-  const busy = S.peopleBusy || S.busy || aiBusy() || peopleQueued();
-  const pickBusy = S.peopleBusy || S.busy;
-  if (!voices.length) {
-    const names = d.people || [];
-    return `${calendarHTML()}<div class="empty">${esc(t('people_no_voices'))}</div>${names.length ? `<div class="pmin silent">${esc(t('people_attending', names.join(t('list_sep'))))}</div>` : ''}${learnedHTML()}${offHTML()}`;
+  if (!now.voices.length) {
+    return `${calendarHTML()}<div class="empty">${esc(t('people_no_voices'))}</div>${now.people.length ? `<div class="pmin silent">${esc(t('people_attending', now.people.join(t('list_sep'))))}</div>` : ''}${learnedHTML()}${offHTML(now.off)}`;
   }
-  const cards = voices.map((v) => {
-    const waits = v.group in later;
-    const name = later[v.group] || v.name || shown[v.group] || '';
+  const cards = now.voices.map((v) => {
+    const name = now.who(v);
     const playing = S.player.playing && S.peoplePlay === v.group;
     const open = S.pickOpen === v.group;
-    const guess = (people.find((c) => c.speaker === v.group) || {}).who || '';
-    const choices = [...new Set([guess, ...(d.people || [])].filter(Boolean))];
+    const guess = (guesses.find((c) => c.speaker === v.group) || {}).who || '';
+    const choices = [...new Set([guess, ...now.people].filter(Boolean))];
     const menu = !open ? '' : S.pickTyping === v.group
       ? `<div class="addrow"><input id="pIn" class="pin" maxlength="30" autocomplete="off" placeholder="${esc(t('people_add_ph'))}" aria-label="${esc(t('people_add_ph'))}" value="${esc(S.peopleTyped || '')}"><div class="ac" id="pAc" hidden></div></div>`
       : `<div class="menu" role="listbox">${choices.map((n) => `<div class="mi${n === name ? ' on' : ''}" role="option" data-n="${esc(n)}">${esc(n)}${n === guess ? `<span class="gs">${esc(t('people_guess_tag'))}</span>` : ''}</div>`).join('')}
           <div class="mi other" data-other="1">${esc(t('people_other'))}</div>
-          ${busy ? '' : `<div class="mi drop" data-drop="1">${esc(t('people_drop', t('people_voice', v.group)))}</div>`}</div>`;   // also a voice named by mistake (Vin 2026-10-20)
+          <div class="mi drop" data-drop="1">${esc(t('people_drop', t('people_voice', v.group)))}</div></div>`;   // also a voice named by mistake (Vin 2026-10-20)
     return `<div class="card person${name ? '' : ' guess'}"><div class="prow">
         <span class="pchip" style="${voiceStyle(v.group, !!name)}">${esc(t('people_voice', v.group))}</span>
         <span class="pmin">${esc(t('minutes', v.minutes))}</span><span style="flex:1"></span>
         <button class="plink phear" data-g="${esc(v.group)}">${esc(t(playing ? 'stop_play' : 'hear'))}</button></div>
-      <div class="pickwrap"><button class="pick${name ? ' done' : ''}" data-g="${esc(v.group)}" aria-haspopup="listbox" aria-expanded="${open}"${pickBusy ? ' disabled' : ''}>
+      <div class="pickwrap"><button class="pick${name ? ' done' : ''}" data-g="${esc(v.group)}" aria-haspopup="listbox" aria-expanded="${open}">
         ${name ? `<b>${esc(name)}</b>` : `<span class="ph">${esc(t('people_pick'))}</span>`}<span class="caret">▾</span></button>${menu}</div>
-      ${waits ? `<span class="pwait">${esc(t('people_after_ai', aiName()))}</span>` : ''}</div>`;
+      ${now.names[v.group] && aiBusy() ? `<span class="pwait">${esc(t('people_after_ai', aiName()))}</span>` : ''}</div>`;
   });
-  const silent = d.silent || [];                   // the server tells names apart (陳怡君（Jessie） is Jessie)
-  return `${calendarHTML()}<div class="phead">${esc(t('people_voices_n', voices.length))}</div>${cards.join('')}
-    ${silentHTML(silent, busy, silent.length < (d.people || []).length)}${learnedHTML()}${offHTML()}`;
+  // the server tells names apart (陳怡君（Jessie） is Jessie)
+  return `${calendarHTML()}<div class="phead">${esc(t('people_voices_n', now.voices.length))}</div>${cards.join('')}
+    ${silentHTML(now.silent, (d.silent || []).length < (d.people || []).length)}${learnedHTML()}${offHTML(now.off)}`;
 }
 
 // the people listed who did not speak, each with ✕ to take them off this meeting (a name added by mistake, Vin 2026-10-20),
 // and 移除全部 to take them all off at once (a meeting of three listed 21 people, Vin 2026-12-11; prototypes/silent-remove-all.html)
 // 移除全部 shows once someone has spoken: before any voice is named everyone looks silent
-function silentHTML(names, busy, someoneSpoke) {
+function silentHTML(names, someoneSpoke) {
   if (!names.length) return '';
   return `<div class="pmin silent"><div class="shead"><span>${esc(t('people_silent_list', ''))}</span>
-    ${someoneSpoke ? `<button class="plink" id="rmSilent"${busy ? ' disabled' : ''}>${esc(t('people_remove_all'))}</button>` : ''}</div>${names.map((n) =>
-    `<span class="tchip">${esc(n)}<button data-rmp="${esc(n)}" title="${esc(t('remove'))}" aria-label="${esc(t('remove'))}"${busy ? ' disabled' : ''}>${ICON.xs}</button></span>`).join('')}</div>`;
+    ${someoneSpoke ? `<button class="plink" id="rmSilent">${esc(t('people_remove_all'))}</button>` : ''}</div>${names.map((n) =>
+    `<span class="tchip">${esc(n)}<button data-rmp="${esc(n)}" title="${esc(t('remove'))}" aria-label="${esc(t('remove'))}">${ICON.xs}</button></span>`).join('')}</div>`;
 }
 
 function openRemoveSilent() {
-  if (!(S.d.silent || []).length) return;
+  if (!sideNow().silent.length) return;
   S.sheet = 'rmsilent';
   placeDoc();
   renderRemoveSilent();
 }
 
 function renderRemoveSilent() {
-  const n = (S.d.silent || []).length;
+  const names = sideNow().silent, n = names.length;
   if (!n) { closeSheet(); return; }
   $('#sheet').innerHTML = `<div class="veil"><div class="sheet confirm" role="alertdialog" aria-label="${esc(t('people_remove_all_title', n))}">
     <h3>${esc(t('people_remove_all_title', n))}</h3>
     <div class="dfoot"><button class="btn ghost" id="rmsCancel">${esc(t('cancel'))}</button>
-      <button class="btn danger-fill" id="rmsGo"${S.peopleBusy || S.busy || aiBusy() || peopleQueued() ? ' disabled' : ''}>${esc(t('remove'))}</button></div>
+      <button class="btn danger-fill" id="rmsGo">${esc(t('remove'))}</button></div>
   </div></div>`;
   $('#rmsCancel').addEventListener('click', closeSheet);
-  $('#rmsGo').addEventListener('click', () => { closeSheet(); peopleCall('people', { action: 'remove_silent' }); });
+  $('#rmsGo').addEventListener('click', () => { closeSheet(); sideClick({ kind: 'leaveAll', name: names.join('\n') }); });
   $('#rmsCancel').focus();
 }
 
@@ -1574,10 +1665,9 @@ function learnedHTML() {
 }
 
 // voices taken off (移除講者 X), each with 復原 (Vin 2026-10-19)
-function offHTML() {
-  const busy = S.peopleBusy || S.busy || aiBusy() || peopleQueued();
-  return (S.d.voices_off || []).map((v) => `<div class="pgone"><span>${esc(t('people_off', t('people_voice', v.group)))}</span>
-    <button class="plink pback" data-g="${esc(v.group)}"${busy ? ' disabled' : ''}>${esc(t('undo'))}</button></div>`).join('');
+function offHTML(voices) {
+  return voices.map((v) => `<div class="pgone"><span>${esc(t('people_off', t('people_voice', v.group)))}</span>
+    <button class="plink pback" data-g="${esc(v.group)}">${esc(t('undo'))}</button></div>`).join('');
 }
 
 // what the server sends back after a change to the people: who each voice is, the voices, the minutes
@@ -1587,71 +1677,15 @@ function peopleDone(r) {
   afterEdit(r);
 }
 
-// true when the change went in
-async function peopleCall(cmd, args) {
-  if (S.peopleBusy || S.busy || aiBusy() || peopleQueued()) return false;
-  const id = S.sel;
-  S.peopleBusy = true; S.editSeq++;                 // a refresh meanwhile does not draw the old names again
-  renderRail();
-  try {
-    const r = await call(cmd, { id, ...args });
-    if (S.sel !== id) return false;
-    peopleDone(r);
-    return true;
-  } catch (e) { showAlert(e.message); return false; } finally { S.peopleBusy = false; if (S.sel === id) renderRail(); }
-}
-
-const peopleQueued = (id = S.sel) => Object.keys(S.peopleLater[id] || {}).length > 0 || !!S.peopleSending[id];
-
-// A voice named while the AI rewrites the minutes (Vin 2026-10-28: he could only wait): the name shows at once and
-// goes in after the AI, since the app does one change to a meeting at a time. One name goes at a time; a voice named
-// again before its name went sends only the last one.
-function nameLater(group, name) {
-  const id = S.sel;
-  (S.peopleLater[id] || (S.peopleLater[id] = {}))[group] = name;
-  S.editSeq++;                                      // a refresh meanwhile does not draw the old name again
-  renderRail();
-  if (!S.peopleSending[id]) sendLater(id);
-}
-
-async function sendLater(id) {
-  const went = {};                                  // voice → the name this run put in
-  for (;;) {
-    const later = S.peopleLater[id] || {};
-    const group = Object.keys(later).find((g) => went[g] !== later[g]);
-    if (!group) break;
-    const name = later[group];
-    S.peopleSending[id] = { group, name };
-    try {
-      const r = await call('speaker', { id, group, name });
-      if (S.sel === id) peopleDone(r);
-    } catch (e) { showAlert(e.message); }           // also from another meeting: the name did not go in
-    went[group] = name;
-    if (later[group] === name) delete later[group];
-  }
-  delete S.peopleSending[id];
-  if (!Object.keys(S.peopleLater[id] || {}).length) delete S.peopleLater[id];
-  if (S.sel === id) renderRail();
-}
-
-// the names not sent yet when the window closes go with what still waits under 待修改, ahead of it
-function namesLeft(id) {
-  const now = S.peopleSending[id];
-  return Object.entries(S.peopleLater[id] || {})
-    .filter(([g, n]) => !(now && now.group === g && now.name === n))
-    .map(([group, name]) => ({ kind: 'speaker', group, name }));
-}
-
 function closePick() { S.pickOpen = null; S.pickTyping = null; S.peopleTyped = ''; }
 
-function wirePeople(el) {
+function wirePeople(el, voices) {
   const d = S.d;
-  const voices = d.voices || [];
   el.querySelectorAll('.phear').forEach((b) => b.addEventListener('click', () => {
     const v = voices.find((x) => x.group === b.dataset.g);
     if (!v) return;
     clearTimeout(S.peopleStop);
-    if (S.player.playing && S.peoplePlay === v.group) { audio('pause', { at: S.player.pos }); setTimeout(renderRail, 300); return; }
+    if (S.player.playing && S.peoplePlay === v.group) { audio('pause', { at: S.player.pos }); setTimeout(railNews, 300); return; }
     audio('play', { at: v.sample[0] }, true);
     S.peoplePlay = v.group;
     // the stretch of this voice, then it stops: what follows may be someone else
@@ -1659,9 +1693,9 @@ function wirePeople(el) {
     S.peopleStop = setTimeout(() => {
       if (S.player.playing && S.peoplePlay === v.group) audio('pause', { at: S.player.pos }, true);
       S.peoplePlay = null;
-      renderRail();
+      railNews();
     }, long);
-    setTimeout(renderRail, 600);
+    setTimeout(railNews, 600);
   }));
   el.querySelectorAll('.pick').forEach((b) => b.addEventListener('click', (e) => {
     e.stopPropagation();
@@ -1672,18 +1706,16 @@ function wirePeople(el) {
   const choose = (g, name) => {
     closePick();
     name = (name || '').trim();
-    if (!name) renderRail();
-    else if (aiBusy() || peopleQueued()) nameLater(g, name);
-    else peopleCall('speaker', { group: g, name });   // into the minutes, and the voice is remembered
+    if (!name) renderRail(); else sideClick({ kind: 'speaker', group: g, name });   // into the minutes, and the voice is remembered
   };
   el.querySelectorAll('.menu .mi').forEach((m) => m.addEventListener('click', (e) => {
     e.stopPropagation();
-    if (m.dataset.drop) { const g = S.pickOpen; closePick(); peopleCall('dropVoice', { group: g }); return; }   // no one: a split voice or a noise
+    if (m.dataset.drop) { const g = S.pickOpen; closePick(); sideClick({ kind: 'drop', group: g }); return; }   // no one: a split voice or a noise
     if (m.dataset.other) { S.pickTyping = S.pickOpen; S.peopleTyped = ''; renderRail(); const i = $('#pIn'); if (i) i.focus(); return; }
     choose(S.pickOpen, m.dataset.n);
   }));
-  el.querySelectorAll('.pback').forEach((b) => b.addEventListener('click', () => peopleCall('dropVoice', { group: b.dataset.g, back: true })));
-  el.querySelectorAll('[data-rmp]').forEach((b) => b.addEventListener('click', () => peopleCall('people', { action: 'remove', name: b.dataset.rmp })));
+  el.querySelectorAll('.pback').forEach((b) => b.addEventListener('click', () => sideClick({ kind: 'back', group: b.dataset.g })));
+  el.querySelectorAll('[data-rmp]').forEach((b) => b.addEventListener('click', () => sideClick({ kind: 'leave', name: b.dataset.rmp })));
   const all = el.querySelector('#rmSilent');
   if (all) all.addEventListener('click', openRemoveSilent);
   const input = $('#pIn');
@@ -1725,7 +1757,7 @@ function wirePeople(el) {
 // a blank to fill: the question goes into the box under the Doc, ready for the answer
 function askAbout(item) {
   const input = $('#promptInput');
-  if (!input || S.busy) return;
+  if (!input) return;
   input.value = t('fill_prefix', item.label);
   input.focus();
   input.setSelectionRange(input.value.length, input.value.length);
@@ -1806,7 +1838,7 @@ async function refreshLog() {
     const r = await call('log', { id });
     if (S.sel !== id || !S.d) return;
     S.d.log = r.log || [];
-    if (docsMode() || (S.tab || (openComments().length ? 'comments' : 'log')) === 'log') renderRail();
+    if (docsMode() || (S.tab || (openComments().length ? 'comments' : 'log')) === 'log') railNews();
   } catch (e) { /* the log is only a view */ }
 }
 
@@ -1864,11 +1896,8 @@ function renderAsk() {
     }));
     renderRefs();
   }
-  // while the AI works the box stays open and what is sent waits its turn (Vin 2026-10-19), files and pictures
-  // for it too; another AI waits until it is done
-  $('#promptInput').disabled = S.busy;
-  el.querySelectorAll('.qk').forEach((b) => { b.disabled = S.busy; });
-  el.querySelectorAll('.ib').forEach((b) => { b.disabled = S.busy; });
+  // the box is always open: what is sent waits its turn (Vin 2026-10-19), files and pictures for it too; another AI
+  // waits until the one at work is done
   for (const [sel, key] of [['#attachPlus', 'ref_plus'], ['#attachImage', 'ref_image']]) {
     $(sel).title = t(key, aiName()); $(sel).setAttribute('aria-label', t(key, aiName()));
   }
@@ -2026,7 +2055,7 @@ async function pickRef(kind) {
 // picture button. Text pastes as text.
 async function pastePicture(e) {
   const clip = e.clipboardData;
-  if (!clip || S.busy) return;
+  if (!clip) return;
   const item = [...clip.items].find((i) => i.kind === 'file' && i.type.startsWith('image/'));
   if (!item && ![...clip.types].includes('Files')) return;
   e.preventDefault();
@@ -2239,7 +2268,7 @@ function renderLearned() {
   if (undo) undo.addEventListener('click', undoLast);
   top.querySelectorAll('.wr .ax').forEach((b) => b.addEventListener('click', () => {
     const q = w.waits.splice(Number(b.dataset.w), 1)[0];
-    if (q && q.card) putBack(q.card);               // a correction taken off: its card is back to handle
+    if (q && q.card) { renderRail(); renderFoot(); }   // a correction taken off: its card is back to handle
     renderLearned();
   }));
   top.querySelectorAll('.learn .lr button[data-i]').forEach((b) => b.addEventListener('click', () => toggleLearned(Number(b.dataset.i))));
@@ -2252,7 +2281,7 @@ function renderLearned() {
 // sent meanwhile waits under 待修改 (Vin 2026-10-19: he could only wait). Each answer shows as it comes in; a meeting
 // left meanwhile goes on by itself and shows its changes when it is opened again.
 function ask(text, quick, extra = {}) {
-  if (S.busy || (!text && !quick)) return;
+  if (!text && !quick) return;
   const id = S.sel;
   const w = S.work[id] || (S.work[id] = { now: null, waits: [] });
   const own = !extra.correct && !quick;              // a quick button leaves the pasted pictures for the next sentence
@@ -2262,21 +2291,31 @@ function ask(text, quick, extra = {}) {
     const box = $('#promptInput');
     if (box) box.value = '';
   }
-  if (w.now) renderLearned(); else runNext(id);
+  renderLearned();                                 // under 待修改 at once, also while 復原 or an upload is still running
+  runNext(id);
 }
 
 // a request as the user sees it: the sentence, the quick button's name, or the correction
 function asked(q) { return q.quick ? t(`quick_${q.quick}`) : q.text; }
 
-async function runNext(id) {
+// One thing at a time per meeting, and what ends calls this again: first what was clicked in the side panel, as it is
+// about the cards on screen (the AI may give their lines other words), then the next sentence
+function runNext(id) {
+  const side = S.side[id], w = S.work[id];
+  if ((side && side.now.length) || (w && w.now)) return;
+  if (side) saveSide(id);
+  else if (w && w.waits.length) askNext(id);
+}
+
+async function askNext(id) {
   const w = S.work[id];
-  if (!w || w.now || !w.waits.length || (S.sel === id && (S.busy || S.sending))) return;
   if (S.sel === id) {                              // the user's own typing goes in before the AI starts
+    if (S.busy || S.sending) return;
     S.sending = true;
     try {
       if (!(await savedFirst())) return renderLearned();   // the edits did not save: what was sent stays waiting
     } finally { S.sending = false; }
-    if (w.now || !w.waits.length) return;
+    if (S.side[id] || w.now || !w.waits.length) return runNext(id);   // clicked meanwhile: that goes first
   }
   const q = w.now = w.waits.shift();
   if (S.sel === id) {
@@ -2295,49 +2334,32 @@ async function runNext(id) {
   if (S.sel === id && S.d) {
     S.asked = q.text; S.askedQuick = q.quick; S.askedPic = (q.pics[0] && q.pics[0].url) || '';
     if (err) {
-      S.said = err.message; S.saidErr = true;
-      if (q.card) putBack(q.card);                 // the change did not go in: the card is back
+      S.said = err.message; S.saidErr = true;        // a correction that did not go in: its card is back
     } else {
       S.said = r.reply || ''; S.canUndo = !!r.changed || S.canUndo;
       if (r.voices) peopleDone(r);                   // a voice named through 修改: 人員 and the transcript too
       else if (r.changed || r.html || q.correct) afterEdit(r);
     }
     if (docEl()) docEl().contentEditable = editable();
-    renderAsk(); renderFoot(); renderRail(); refreshLog();
+    renderAsk(); railNews(); refreshLog();
   }
   runNext(id);
 }
 
-// 待確認 cards skipped or put right whose answer is still on its way stay off the list, whatever an answer that
-// started before them brings
-function checkShown(list, id = S.sel) {
-  const w = S.work[id];
-  const going = new Set(w ? [w.now, ...w.waits].filter((q) => q && q.card).map((q) => q.card.label) : []);
-  S.skipping.forEach((label) => going.add(label));
-  return (list || []).filter((c) => !going.has(c.label));
+// 復原 takes its place among the clicks (saveSide): what was clicked or typed before it is saved first
+function undoLast() {
+  S.busy = true;
+  if (docEl()) docEl().contentEditable = 'false';
+  renderAsk();
+  sideClick({ kind: 'undo' });
 }
 
-function putBack(card) {
-  if (!S.d || (S.d.check || []).some((c) => c.label === card.label)) return;
-  S.d.check = [...(S.d.check || []), card];
-  renderRail(); renderFoot();
-}
-
-async function undoLast() {
-  const id = S.sel;
-  if (!(await savedFirst())) return;
-  S.busy = true; S.editSeq++; if (docEl()) docEl().contentEditable = 'false'; renderAsk();
-  try {
-    const r = await call('undo', { id });
-    if (S.sel !== id || !S.d) return;
-    S.said = ''; S.canUndo = false;
-    afterEdit(r);
-  } catch (e) {
-    S.said = e.message; S.saidErr = true;
-  } finally {
-    if (S.sel === id) { S.busy = false; if (docEl()) docEl().contentEditable = editable(); renderAsk(); renderFoot(); refreshLog(); }
-    runNext(id);
-  }
+function undone(r, why) {
+  S.busy = false;
+  if (r) { S.said = ''; S.canUndo = false; afterEdit(r); }
+  else if (why) { S.said = why; S.saidErr = true; }
+  if (docEl()) docEl().contentEditable = editable();
+  renderAsk(); renderFoot(); refreshLog();
 }
 
 async function moveLearned(i, where) {
@@ -2364,8 +2386,7 @@ function renderFoot() {
   const el = $('#foot');
   if (!el) return;
   const d = S.d;
-  const todo = d.todo || [];
-  const check = d.check || [];
+  const { todo, check } = sideNow();
   const p = S.player;
   const docs = docsMode();
   el.innerHTML = `
@@ -2393,7 +2414,7 @@ function renderFoot() {
     </div>`;
   el.hidden = !el.querySelector('button, .row');      // 發送信件 is at the top: nothing left here, no empty row
   el.querySelectorAll('.chip.red').forEach((b) => b.addEventListener('click', () => jumpTo(todo[Number(b.dataset.t)])));
-  el.querySelectorAll('.okbtn[data-c]').forEach((b) => b.addEventListener('click', () => confirmCheck(check[Number(b.dataset.c)])));
+  el.querySelectorAll('.okbtn[data-c]').forEach((b) => b.addEventListener('click', () => sideClick({ kind: 'confirm', card: check[Number(b.dataset.c)] })));
   if (!docs) wireFix(el, check, renderFoot);
   const on = (sel, fn) => { const x = $(sel); if (x) x.addEventListener('click', fn); };
   on('#openGdoc', () => call('link', { url: d.doc_url }).catch(() => {}));
@@ -2407,16 +2428,6 @@ function renderFoot() {
   });
 }
 
-async function confirmCheck(item) {
-  S.editSeq++;
-  try {
-    const r = await call('confirm', { id: S.sel, item: item.label });
-    S.d.check = checkShown(r.check);
-    if (r.learned && r.learned.length) { S.learned.push(...r.learned); renderAsk(); }
-    renderFoot(); renderRail(); refreshLog();
-  } catch (e) { showAlert(e.message); }
-}
-
 // 修改 and 略過 on the 待確認 items, in the side panel or along the bottom (Vin 2026-10-19): 修改 opens a box for what
 // it should be, starting from the guess; 略過 takes the item off and nothing is learned
 function wireFix(el, check, redraw) {
@@ -2426,7 +2437,7 @@ function wireFix(el, check, redraw) {
     S.fixing = c.label; S.fixText = c.who || c.person || c.meant || ''; S.fixFocus = true; S.fixPick = true;
     redraw();
   }));
-  el.querySelectorAll('[data-skip]').forEach((b) => b.addEventListener('click', () => skipCheck(check[Number(b.dataset.skip)])));
+  el.querySelectorAll('[data-skip]').forEach((b) => b.addEventListener('click', () => sideClick({ kind: 'skip', card: check[Number(b.dataset.skip)] })));
   el.querySelectorAll('[data-cancel]').forEach((b) => b.addEventListener('click', () => { S.fixing = ''; redraw(); }));
   const fixed = (i) => {
     const box = el.querySelector(`input[data-c="${i}"]`);
@@ -2453,52 +2464,13 @@ function wireFix(el, check, redraw) {
   }
 }
 
-// 略過: the card goes at once (the answer may wait for the AI's turn) and comes back if it could not be skipped
-async function skipCheck(item) {
-  const id = S.sel;
-  S.editSeq++;
-  S.d.check = (S.d.check || []).filter((c) => c.label !== item.label);
-  S.skipping.add(item.label);
-  renderRail(); renderFoot();
-  try {
-    const r = await call('skip', { id, item: item.label });
-    S.skipping.delete(item.label);
-    if (S.sel !== id || !S.d) return;
-    S.d.check = checkShown(r.check);
-    renderFoot(); renderRail(); refreshLog();
-  } catch (e) { S.skipping.delete(item.label); if (S.sel === id) { putBack(item); showAlert(e.message); } }
-}
-
-// 略過 on a 待補充 item: nobody is going to fill it, so its blank goes from the minutes (復原 brings it back). The
-// card goes at once and comes back if the minutes could not be changed.
-async function skipBlank(item) {
-  const id = S.sel;
-  if (S.busy || aiBusy(id) || !(await savedFirst())) return;   // 復原 stays for the change Claude is making
-  S.busy = true; S.editSeq++;
-  S.d.todo = (S.d.todo || []).filter((x) => x.label !== item.label);
-  renderRail(); renderFoot(); renderAsk();
-  try {
-    const r = await call('skipBlank', { id, item: item.label });
-    if (S.sel === id) afterEdit(r);
-  } catch (e) {
-    if (S.sel === id && S.d && !(S.d.todo || []).some((x) => x.label === item.label)) {
-      S.d.todo = [...(S.d.todo || []), item];
-      showAlert(e.message);
-    }
-  } finally {
-    if (S.sel === id) { S.busy = false; renderAsk(); renderFoot(); renderRail(); refreshLog(); }
-    runNext(id);
-  }
-}
-
 // 修改 on a guess: what it should be goes to the AI like a sentence typed in the box (a voice is named at once). The
 // card goes now and comes back if the change could not be made.
 function fixCheck(item, right) {
-  if (S.busy) return;
-  S.d.check = (S.d.check || []).filter((c) => c.label !== item.label);
-  renderRail(); renderFoot();
   const was = item.who || item.person || item.meant;
+  S.sideAt = Date.now();
   ask(was ? t('fixed_as', was, right) : t('fixed_note', item.label, right), '', { correct: { label: item.label, value: right }, card: item });
+  renderRail(); renderFoot();
 }
 
 function audio(action, args = {}, fromPeople = false) {
@@ -2646,17 +2618,14 @@ function openTranscript(keep = {}) {
   const apply = async (oneLine) => {
     const name = (picked || input.value).trim();
     if (!name) { input.focus(); return; }
+    const id = S.sel;
     try {
-      const r = await call('speaker', { id: S.sel, group: ask.group, name, ...(oneLine ? { line: ask.line } : {}) });
-      d.transcript = r.transcript || d.transcript;
-      d.voices = r.voices || d.voices;
-      d.voice_names = r.voice_names || d.voice_names;
-      if (!oneLine) { if (r.people) d.people = r.people; afterEdit(r); }   // the minutes say the name now
-      const guess = oneLine ? null : (d.check || []).find((c) => c.speaker === ask.group);
-      openTranscript({ toast: oneLine ? '' : t('voice_saved', name) });
-      if (guess) await confirmCheck(guess);          // named by hand: the guess about this voice is settled
-      else renderRail();
-      refreshLog();
+      const r = await call('speaker', { id, group: ask.group, name, ...(oneLine ? { line: ask.line } : {}) });
+      if (S.sel !== id || !S.d) return;              // another meeting is open by now
+      S.editSeq++;
+      peopleDone(r);                                 // named for the whole voice: the minutes say the name now
+      if (S.sheet === 'transcript') openTranscript({ toast: oneLine ? '' : t('voice_saved', name) });
+      railNews();
     } catch (e) { showAlert(e.message); }
   };
   $('#vall').addEventListener('click', () => apply(false));
@@ -2718,9 +2687,9 @@ async function loadRcpts(byHand = false) {
   let err = '';
   try {
     await flush();
-    // a change under 人員 still on its way, or a voice named while the AI rewrites the minutes, which goes in after it
-    while (S.mail === m && S.sheet === 'mail' && S.sel === id && (S.peopleBusy || peopleQueued(id))) {
-      if (!m.queued && peopleQueued(id)) { m.queued = true; showMailNote(); }
+    // a change under 人員 still on its way: while the AI rewrites the minutes it goes in after that
+    while (S.mail === m && S.sheet === 'mail' && S.sel === id && sideChanges(id)) {
+      if (!m.queued && aiBusy(id)) { m.queued = true; showMailNote(); }
       await new Promise((ok) => setTimeout(ok, 50));
     }
     r = await call('recipients', { id });
@@ -3015,7 +2984,7 @@ function pickRcpt(i) {
   const m = S.mail;
   const p = m.sugg[i];
   if (!p) return;
-  const name = m.filling || p.name;                 // a filled-in name (Eric) stays the chip's, so sending remembers it for that address
+  const name = m.filling || p.name;                 // a filled-in name (Hugo) stays the chip's, so sending remembers it for that address
   if (!m.rcpts.some((r) => r.mail === p.mail)) m.rcpts.push({ name, mail: p.mail });
   m.typed = ''; m.sugg = []; m.at = 0; m.seq++; m.filling = '';
   renderRcpts(true); renderRcptMenu(); typeRcpt();

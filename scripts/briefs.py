@@ -21,6 +21,7 @@ import json
 import os
 import re
 import tempfile
+import unicodedata
 from contextlib import contextmanager
 from datetime import datetime
 from pathlib import Path
@@ -39,11 +40,16 @@ def one_line(text, limit: int) -> str:
     return re.sub(r'\s+', ' ', str(text or '')).strip()[:limit]
 
 
+def nfc(text: str) -> str:
+    """é and ガ as one character each: macOS hands the scripts what the app passes on with them in two parts."""
+    return unicodedata.normalize('NFC', text)
+
+
 def name_keys(name: str) -> set[str]:
     """陳怡君（Jessie） -> {陳怡君（jessie）, 陳怡君, jessie}: the ways the same person is written in minutes.
     A company calendar writes 黃建國(Vin(Vinston)): every part of a bracket inside a bracket counts too, so the
     voice Vinutes knows as Vin is this person (2026-10-21)."""
-    whole = name.strip().casefold()
+    whole = nfc(name).strip().casefold()
     keys = {whole}
     found = re.match(r'^(.*?)\s*[（(]\s*(.*?)\s*[）)]\s*$', whole)
     if found:
@@ -71,7 +77,7 @@ def add_name(names: list[str], name: str) -> list[str]:
     name = one_line(name, LIMITS['name'])
     if not name:
         return names
-    address = _address_of(name)                        # the same person written two ways (林岳穎 and Phoebe) is one
+    address = _address_of(name)                        # the same person written two ways (吳雅婷 and Lena) is one
 
     def same_person(other: str) -> bool:
         if same_name(other, name):
@@ -81,7 +87,7 @@ def add_name(names: list[str], name: str) -> list[str]:
     here = [n for n in names if same_person(n)]
     if not here:
         return names + [name]
-    best = max(here + [name], key=lambda s: len(name_keys(s)))   # the fuller spelling (林岳穎(phoebe) over Phoebe)
+    best = max(here + [name], key=lambda s: len(name_keys(s)))   # the fuller spelling (吳雅婷(lena) over Lena)
     out, placed = [], False
     for n in names:                                    # one entry for this person, where the first spelling was; no straggler
         if same_person(n):

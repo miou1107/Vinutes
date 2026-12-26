@@ -558,19 +558,19 @@ class Qwen(unittest.TestCase):
         self.assertEqual(segs[1][3], [[0, 101.5, 101.8], [2, 101.8, 102.0]])         # each word's place in it and its time
 
     def test_a_sentence_that_only_reads_the_context_back_is_dropped(self):
-        ctx = '以下是會議。悠遊好好玩、搬站、UGC、Phyllis、Pitt、Alma、臺灣 PASS。'
-        self.assertTrue(tr.echoes('悠遊好好玩、搬站、UGC、Phyllis、Pitt。', ctx))          # the list read back
-        self.assertTrue(tr.echoes('搬站、ugc、Phyllis、Pitt、臺灣 PASS、Alma、好。', ctx))
-        self.assertFalse(tr.echoes('Phyllis、Pitt 和 Alma 都要參加。', ctx))              # names said in a sentence
-        self.assertFalse(tr.echoes('UGC、Pitt、Alma。', ctx))                            # three parts: too short to tell
+        ctx = '以下是會議。悠遊好好玩、搬站、UGC、Phyllis、Dean、Alma、臺灣 PASS。'
+        self.assertTrue(tr.echoes('悠遊好好玩、搬站、UGC、Phyllis、Dean。', ctx))          # the list read back
+        self.assertTrue(tr.echoes('搬站、ugc、Phyllis、Dean、臺灣 PASS、Alma、好。', ctx))
+        self.assertFalse(tr.echoes('Phyllis、Dean 和 Alma 都要參加。', ctx))              # names said in a sentence
+        self.assertFalse(tr.echoes('UGC、Dean、Alma。', ctx))                            # three parts: too short to tell
         self.assertFalse(tr.echoes('我們明天、後天、大後天、下週都要開會。', ctx))
-        self.assertFalse(tr.echoes('今天有 Phyllis、Pitt、Alma、Mickey 參加。', ctx))    # three in a row is still speech
-        self.assertFalse(tr.echoes('那就 Alma、Pitt、Phyllis、UGC、搬站。', ctx))          # the glossary's names, not its order
+        self.assertFalse(tr.echoes('今天有 Phyllis、Dean、Alma、Mickey 參加。', ctx))    # three in a row is still speech
+        self.assertFalse(tr.echoes('那就 Alma、Dean、Phyllis、UGC、搬站。', ctx))          # the glossary's names, not its order
         self.assertFalse(tr.echoes('悠遊好好玩、搬站、UGC、臺灣 PASS 這四個案子。', ctx))
         self.weights(tr.QWEN, tr.QWEN_ALIGNER)
         os.environ['MINUTES_SPEECH_MODEL'] = 'qwen3-asr'
         words = [{'text': '第', 'start': 0.5, 'end': 0.6}, {'text': '一', 'start': 0.6, 'end': 0.7}, {'text': '句', 'start': 0.7, 'end': 0.9}]
-        self.fake.transcribe = lambda audio, **kw: {'text': '第一句。悠遊好好玩、搬站、UGC、Phyllis、Pitt。第二句？', 'segments': words}
+        self.fake.transcribe = lambda audio, **kw: {'text': '第一句。悠遊好好玩、搬站、UGC、Phyllis、Dean。第二句？', 'segments': words}
         from unittest import mock
         with mock.patch.object(tr, 'hint', return_value=ctx):
             name, run = tr.recogniser('zh')

@@ -31,7 +31,7 @@ Vinutes records your meetings on a Mac and turns them into formal, well-structur
 
 ![The panel under the menu-bar icon, before and while recording](docs/screenshots/menu-panel.png)
 
-**The meeting window.** Every meeting and its minutes are here. To change the minutes, tell Claude what to change in the box at the bottom.
+**The meeting window.** Every meeting and its minutes are here. To change the minutes, tell Claude what to change in the box at the bottom. What you press in the panel on the right shows at once and is saved in the background, so you can go through the cards one after another, also while Claude is rewriting the minutes.
 
 ![The meeting window with a meeting's minutes](docs/screenshots/meeting-window.png)
 

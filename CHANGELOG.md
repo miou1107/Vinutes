@@ -1,5 +1,11 @@
 # Changelog
 
+## v0.4.45 (2026-12-26)
+
+- Every click in the side panel shows at once, and the next one no longer waits for it. After 確認無誤 a card used to stay until the click was saved, and taking someone off under 人員 locked the other names for about two seconds. While Claude was rewriting the minutes the card stayed until Claude was done, and nobody could be taken off. Of 319 cards confirmed so far, 91 took more than three seconds to go, one of them three minutes. Vinutes now saves the clicks in the background, and the ones made while it was busy go into the Google Doc together. When a click cannot be saved, its card comes back and a message says why. Clicks not saved yet when the window closes are still saved.
+- The box under the minutes stays open. It used to lock for a few seconds when a 待補充 card was skipped, while 復原 ran and while an attachment was being added. What is sent then now waits under 待修改, as it does while Claude is at work. Claude still does one request at a time, each with its own answer.
+- 略過 on a 待補充 card also works while Claude is rewriting the minutes; until now nothing happened. When a card goes, the list under 待處理 stays where it was scrolled to instead of jumping to the top.
+
 ## v0.4.44 (2026-12-24)
 
 - The recipients in 發送信件 follow the People tab. Someone taken off there stayed a recipient, either until another meeting was opened and this one again, or for good when the calendar event listed them; now the list is the meeting's people each time the mail opens.

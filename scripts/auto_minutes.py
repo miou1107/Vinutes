@@ -50,6 +50,7 @@ SCRIPTS = Path(__file__).resolve().parent
 SKILL_DIR = SCRIPTS.parent
 CLAUDE_TIMEOUT = 45 * 60
 from ai_runner import EXTRA_PATH  # noqa: E402  (where claude, codex and agy are installed)
+import key_points  # noqa: E402
 import usage  # noqa: E402
 import scores  # noqa: E402
 BODY = '信件內文.txt'
@@ -571,18 +572,39 @@ def publish(job: Path, result: dict):
 
 def remember_revision(job: Path, md: Path, doc: str):
     """The Doc as published is the starting point for telling, later, what colleagues changed."""
+    points, published = key_points.read(md), None
+
+    def told():                                      # what people change in them later is told from this
+        if not key_points.remember(points, published) and published:
+            log(job, 'key points: the Doc does not have them as sent, so they stay as they are')
+        key_points.write(md, points)
     try:
         import doc_sync
         published = doc_sync.get_doc(doc)
         revision = doc_sync.paint_blanks(doc, published) or published.get('revisionId', '')   # [__] in red
     except (SystemExit, Exception) as err:          # the window then syncs without marks the first time
         log(job, f'revision not recorded: {err}')
+        if points:
+            key_points.safely(told, lambda words: log(job, words))
         return
     at = datetime.now().astimezone()
     write_json(job / '同步.json', {'revision': revision, 'synced_at': at.isoformat(timespec='seconds'),
                                   'own_until': (at + timedelta(seconds=5)).isoformat(timespec='seconds')})
     shutil.copy(md, job / '學習基準.md')
     shutil.copy(md, job / '同步基準.md')
+    if points:
+        key_points.safely(told, lambda words: log(job, words))
+
+
+def pick_key_points(job: Path, md: Path, lang: str, meta: dict):
+    """The key points on top of the finished minutes (key_points.py). Minutes without them still go out."""
+    words = lambda said: log(job, said)              # noqa: E731
+    try:
+        ask = key_points.asker(env(), 'points', words, most=300)      # minutes are not to wait longer than that for them
+        key_points.make(md, lang, str(meta.get('started') or '')[:10], ask, words)
+    except Exception as err:
+        log(job, f'key points: none ({err.__class__.__name__}: {err})')
+        key_points.path_of(md).unlink(missing_ok=True)
 
 
 def run(job: Path):
@@ -614,20 +636,15 @@ def run(job: Path):
             shutil.copy(work / BODY, job / BODY)
         md = Path(result['minutes_md'])
         shutil.copy(work / DRAFT, md)
-        import charts                                # the AI's 圖表.json drawn under their lines (card #20), while the
-        drawn = charts.place(job, work, md, lang, log=lambda words: log(job, words))   # lines read as the AI wrote them
-        if drawn:
-            log(job, f'charts: {drawn}')
         import speakers
         md.write_text(speakers.guesses_into(job, md.read_text(encoding='utf-8'), result.get('check')), encoding='utf-8')
-        if drawn:
-            charts.settle(job, md.read_text(encoding='utf-8'))   # naming the voices is no edit that redraws
         if (job / BODY).is_file():                   # the mail names the voices the same way
             (job / BODY).write_text(speakers.named_letters(job, (job / BODY).read_text(encoding='utf-8')), encoding='utf-8')
         base = next((md.stem.removesuffix(end) for end, _ in SUFFIX.values() if md.stem.endswith(end)), md.stem)
         md.with_name(base + SUFFIX[lang][1] + '.txt').write_text(speakers.labelled_transcript(job, unnamed(lang)),
                                                                  encoding='utf-8')
         scores.keep_original(job, md)
+        pick_key_points(job, md, lang, meta)
         publish(job, result)
         write_json(job / 'result.json', result)
         import ai_runner
@@ -667,6 +684,10 @@ def attachment(job: Path, result: dict, fmt: str, make: bool) -> Path | None:
             sys.exit(t('no_word'))
     else:
         try:
+            latest(job)
+        except SystemExit as err:                    # the Doc is still there to export: Google says so itself if not
+            log(job, f'pdf from the Doc as it is: {err}')
+        try:
             pdf = drive().call(f'https://www.googleapis.com/drive/v3/files/{doc_id(result)}/export?mimeType=application/pdf', raw=True)
         except (Exception, SystemExit) as err:
             log(job, f'pdf export failed: {err}')
@@ -676,7 +697,8 @@ def attachment(job: Path, result: dict, fmt: str, make: bool) -> Path | None:
 
 
 def latest(job: Path):
-    """A Word file is made from the local minutes: first bring in what colleagues changed in the Doc since."""
+    """Before the minutes leave as a file: what colleagues changed in the Doc since comes in (a Word file is made from
+    the local minutes), and the key points on top catch up with it."""
     import minutes_app
     entry = minutes_app.Job(job)
     lock = minutes_app.wait_for_turn(entry)          # not while the window is saving the same minutes
@@ -687,12 +709,13 @@ def latest(job: Path):
         if why or sent['held']:
             sys.exit(t('word_offline'))
         try:
-            minutes_app.pull(entry)
+            info = minutes_app.pull(entry)
         except SystemExit:
             sys.exit(t('word_offline'))
         entry.save_state()
     finally:
         lock.close()
+    minutes_app.points_settled(entry, info.get('doc'))
 
 
 def mail_turn(job: Path, what: str):

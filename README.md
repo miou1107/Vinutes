@@ -13,7 +13,7 @@ Vinutes records your meetings on a Mac and turns them into formal, well-structur
 - **Writes the minutes with the AI you already use:** Claude Code, Codex or Antigravity. Each one runs in a sandbox that can only read and write that meeting's folder.
 - **Matches the recording to your Google Calendar** to fill in the title, time, place and attendees. A room booking that names its host and department in the event's note counts too, and the department's people, once confirmed under People, come back at its next meeting. A note that says 參與部門：無 names no department.
 - **Publishes a Google Doc** and keeps it in sync: your colleagues' edits and comments show up in the app, and when you edit in the app only the paragraphs you changed are updated, so their comments stay where they were.
-- **Draws charts in the minutes.** When a paragraph has numbers to compare, steps in order, or systems and how they connect, the AI may put a bar, pie, flow or architecture chart under it; a comparison of options becomes a table. The chart is a picture in the Google Doc and the Word file, and when you change the words above it and save, Vinutes draws it again; long names wrap inside their boxes instead of being cut off.
+- **Puts the key points on top.** The Google Doc opens with what the meeting came to: the conclusion, the key figures, what was agreed, what is still open, and who does what by when. Numbers worth comparing become a bar chart and steps in order a flow chart. The key points are made of the Doc's own tables and text, so colleagues can edit, copy and search them. Each one is checked against the minutes, and what does not match is left out. When you or a colleague change the minutes, the key points follow about a minute later; what a colleague changes in the key points themselves stays until the minutes change that same thing. Word and PDF files have them too.
 - **Learns from your corrections.** A misheard name you fix once goes into the project's brief (or your glossary, for a meeting without a project), and the next meeting gets it right.
 - **Adds attachments to the minutes.** Add attachments, under the meeting's title, takes files, links and pictures, each with a note of its own. They are saved to Google Drive and listed in Attachments, the last section of the minutes, which every set of minutes has ("None" until something is attached).
 - **Hands the AI something to read.** Files, links and pictures added with ＋ and the picture button beside the box under the minutes go to the AI with your sentence and stay out of the minutes: PDF, Word, Excel, PowerPoint and text files, or a web page's link.
@@ -34,6 +34,10 @@ Vinutes records your meetings on a Mac and turns them into formal, well-structur
 **The meeting window.** Every meeting and its minutes are here. To change the minutes, tell Claude what to change in the box at the bottom. What you press in the panel on the right shows at once and is saved in the background, so you can go through the cards one after another, also while Claude is rewriting the minutes.
 
 ![The meeting window with a meeting's minutes](docs/screenshots/meeting-window.png)
+
+**The key points.** At the top of the minutes, so nobody has to read them all to know the conclusion, what is still open, and who does what by when.
+
+![The key points at the top of the Google Doc](docs/screenshots/key-points.png)
 
 **The floating bar.** While recording, a small bar shows how long the recording has run, with Pause and Stop. Press CC to show live captions under it (macOS 26 and later).
 

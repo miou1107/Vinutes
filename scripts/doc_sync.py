@@ -19,7 +19,8 @@ a paragraph is one unit; every table cell is one unit, matched by its position. 
 side: units(). A person chip or a rich link in the Doc reads as its name and can only be removed as a whole; an
 edit that would cut into one is a conflict. Changes the paragraph model cannot express (a table gains a row or a
 column) raise Structural; the caller then rebuilds the Markdown from the Doc (doc_to_md) or uploads the whole Doc,
-which md_to_gdoc.py refuses while comments are open.
+which md_to_gdoc.py refuses while comments are open. The key points on top of the Doc (key_points.py) are no part of
+this: they follow the minutes, not the other way round.
 
 Usage (for checking by hand):
   doc_sync.py units <doc-id>                     print the Doc's units
@@ -41,6 +42,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).parent))
 import i18n  # noqa: E402
 import usage  # noqa: E402
+from key_points_view import ours  # noqa: E402
 
 OBJ = '\ufffc'                  # stands for an inline image or any other Doc element that has no text
 DOCS = 'https://docs.googleapis.com/v1/documents/'
@@ -56,6 +58,7 @@ PRESET = {'li': 'BULLET_DISC_CIRCLE_SQUARE', 'ol': 'NUMBERED_DECIMAL_ALPHA_ROMAN
 LOOK = ('weightedFontFamily', 'fontSize', 'foregroundColor')     # copied onto inserted text from its neighbours
 CJK = re.compile(r'[\u2e80-\u9fff\uf900-\ufaff\uff00-\uffef\u3000-\u303f]')
 BUSY = i18n.t('busy')
+TOP = -2                        # the table number of the key points' cells: not a table of the minutes
 
 
 class Structural(Exception):
@@ -436,6 +439,7 @@ def units(doc: dict) -> list[Unit]:
     lists = doc.get('lists', {})
     table = -1
     titles = {el['startIndex'] for el in title_lines(doc)}
+    top = {el['startIndex'] for _, el in ours(doc).values()}      # the key points: drawn from the minutes, no part of them
     for el in doc.get('body', {}).get('content', []):
         if 'paragraph' in el:
             kind, level = paragraph_kind(el['paragraph'], lists, el['startIndex'] in titles)
@@ -443,11 +447,12 @@ def units(doc: dict) -> list[Unit]:
             read_paragraph(el['paragraph'], u)
             out.append(trim_newline(u))
         elif 'table' in el:
-            table += 1
+            table += el['startIndex'] not in top
             for r, row in enumerate(el['table'].get('tableRows', [])):
                 for c, cell in enumerate(row.get('tableCells', [])):
                     pars = [p for p in cell.get('content', []) if 'paragraph' in p]
-                    u = Unit('cell', '', pars[0]['startIndex'], pars[-1]['endIndex'], table=table, row=r, col=c)
+                    u = Unit('cell', '', pars[0]['startIndex'], pars[-1]['endIndex'],
+                             table=TOP if el['startIndex'] in top else table, row=r, col=c)
                     for p in pars:
                         read_paragraph(p['paragraph'], u)
                     out.append(trim_newline(u))
@@ -461,8 +466,9 @@ def worded(blocks: list) -> list:
 
 
 def comparable(us: list) -> list:
-    """Empty paragraphs (a colleague pressing Enter twice) take no part in matching; empty cells do."""
-    return [u for u in us if u.kind == 'cell' or norm(u.text)]
+    """What the minutes have: empty paragraphs (a colleague pressing Enter twice) take no part in matching, empty
+    cells do, and the key points on top do not."""
+    return [u for u in us if u.table != TOP and (u.kind == 'cell' or norm(u.text))]
 
 
 def shapes(items) -> list[tuple[int, int]]:
@@ -526,6 +532,8 @@ def doc_to_md(doc: dict) -> str:
 
     prev = ''
     for u in units(doc):
+        if u.table == TOP:
+            continue
         if u.kind == 'cell':
             if not rows and out and out[-1] != '':
                 out.append('')

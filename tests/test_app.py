@@ -5880,6 +5880,11 @@ class SavedTogether(unittest.TestCase):
     def last_row(self) -> str:
         return self.md_path.read_text(encoding='utf-8').splitlines()[-1]
 
+    def test_a_blank_written_with_backslashes(self):
+        self.minutes('# M\n\n## Notes\n\n- The price: \\[\\_\\_\\]\n- The date: [__]\n')
+        self.skip(self.cards()[0])
+        self.assertEqual((self.job().md, [c['label'] for c in self.cards()]), ('# M\n\n## Notes\n\n- The date: [__]\n', ['The date']))
+
     def test_a_blank_and_a_new_name_for_the_voice_beside_it(self):
         self.row('| 3 | Plan | Speaker B | [__] |')
         self.side({'kind': 'speaker', 'group': 'B', 'name': 'Mia'})
@@ -5959,6 +5964,36 @@ class SavedTogether(unittest.TestCase):
         self.side({'kind': 'speaker', 'group': 'B', 'name': 'Zoe'})
         self.assertEqual(self.last_row(), '- Zoe says the venue costs 10 thousand.')
         self.assertEqual(next(x for x in self.job().md.splitlines() if '與會人員' in x), listed.replace('Mia', 'Zoe'))
+
+    def test_two_voices_in_one_sentence_get_other_names_one_after_the_other(self):
+        base = '# M\n\n- Attendees: Speaker B, Speaker C\n\n## Notes\n\n- Speaker C asked Speaker B for the price.\n' \
+               '- The venue costs 10 thousand.\n- Speaker C explained the plan.\n- Speaker B asked Speaker C: [__]\n'
+        name = lambda group, name: {'kind': 'speaker', 'group': group, 'name': name}                     # noqa: E731
+        lines = lambda: [x[2:] for x in self.job().md.splitlines()[-4:] if '10 thousand' not in x]       # noqa: E731
+        for together in (False, True):
+            self.minutes(base)
+            clicks = [name('C', 'Kit'), name('B', 'Mia'), name('C', 'Zoe'), name('B', 'Amy'), name('C', 'Leo')]
+            for some in [clicks] if together else [[x] for x in clicks]:
+                self.side(*some)
+            self.assertEqual(lines(), ['Leo asked Amy for the price.', 'Leo explained the plan.', 'Amy asked Leo: [__]'])
+        self.minutes(base)                               # one of them taken off meanwhile, and put back
+        self.side(name('C', 'Kit'))
+        self.side({'kind': 'drop', 'group': 'C'})
+        self.side(name('B', 'Mia'))
+        self.side({'kind': 'back', 'group': 'C'}, name('C', 'Zoe'))
+        self.assertEqual(lines(), ['Zoe asked Mia for the price.', 'Zoe explained the plan.', 'Mia asked Zoe: [__]'])
+        self.minutes(base)                               # and a card of theirs, drawn before the name
+        self.side(name('C', 'Kit'))
+        card = self.cards()[-1]
+        self.side(name('B', 'Mia'), {'kind': 'blank', 'item': card['label'], **{k: card[k] for k in ('anchor', 'row', 'line', 'like')}})
+        self.assertEqual(self.job().md.count('[__]'), 0)
+
+    def test_the_host_right_above_the_people_gets_the_corrected_name_too(self):
+        """The wrong name stands first on the list below, until it is no voice's any more."""
+        self.minutes('# 週會\n\n- 主持人：講者 B\n- 與會人員：Kai、Mia\n\n## 討論摘要\n\n- 講者 B 說明活動預算。\n')
+        name = lambda name: {'kind': 'speaker', 'group': 'B', 'name': name}      # noqa: E731
+        self.side(name('Leo'), {'kind': 'leave', 'name': 'Amy'}, name('Kai'))
+        self.assertEqual([x for x in self.job().md.splitlines() if x.startswith('- ')], ['- 主持人：Kai', '- 與會人員：Kai、Mia', '- Kai 說明活動預算。'])
 
     def test_a_voice_taken_off_is_followed_until_it_is_put_back(self):
         self.row('| 3 | Plan | Speaker B | [__] |')

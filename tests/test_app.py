@@ -1238,8 +1238,8 @@ class SkipBlank(unittest.TestCase):
 
     def drop(self, md, label, anchor=''):
         """The minutes after 略過 on the card `label`, which the stored list has for the line `anchor`."""
-        at = next((c['at'] for c in self.cards(md, (label, anchor or label)) if c['label'] == label), [])
-        return minutes_app.without_blank(md, at)
+        cards = self.cards(md, (label, anchor or label)) if label else self.cards(md)
+        return minutes_app.without_blank(md, [c['at'] for c in cards if label in ('', c['label'])][:1])
 
     def test_the_clause_holding_the_blank_goes_in_a_table_cell(self):
         md = '| 5 | 主選單細節 | 甲方 | 想法會後提供；時程 [__] |\n'
@@ -1255,6 +1255,8 @@ class SkipBlank(unittest.TestCase):
     def test_a_line_that_is_only_the_blank_goes(self):
         md = '- 主持人：Amy\n- 簡報連結：[__]\n- 地點：三樓\n'
         self.assertEqual(self.drop(md, '簡報連結'), '- 主持人：Amy\n- 地點：三樓\n')
+        for line in ('- 簡報連結：[__]。', '1. The slides are at [__].', '- **Slides:** [__].'):       # or with its full stop
+            self.assertEqual(self.drop(f'- 主持人：Amy\n{line}\n- 地點：三樓\n', ''), '- 主持人：Amy\n- 地點：三樓\n')
 
     def test_a_cell_that_is_only_the_blank_is_left_empty(self):
         md = '| 1 | 報名流程 | [__] |\n'
@@ -1282,6 +1284,7 @@ class SkipBlank(unittest.TestCase):
     def test_an_english_sentence_after_the_blank_stays(self):
         self.assertEqual(self.drop('- Timeline [__]. Budget approved.\n', 'Timeline'), '- Budget approved.\n')
         self.assertEqual(self.drop('- Budget approved. Timeline [__]\n', 'Timeline'), '- Budget approved.\n')
+        self.assertEqual(self.drop('- Budget approved. Timeline [__].\n', 'Timeline'), '- Budget approved.\n')
         self.assertEqual(self.drop('| 1 | 選單 | 會後提供。時程 [__] |\n', '選單'), '| 1 | 選單 | 會後提供。 |\n')
 
     def test_no_blank_for_the_item_changes_nothing(self):
@@ -1299,13 +1302,24 @@ class SkipBlank(unittest.TestCase):
         md = '## A\n\n- 負責人：[__]\n\n## B\n\n- 負責人：[__]\n- 負責人：[__]\n'
         cards = self.cards(md)
         self.assertEqual([c['label'] for c in cards], ['負責人', '負責人'])
-        self.assertEqual(minutes_app.without_blank(md, cards[1]['at']), '## A\n\n- 負責人：[__]\n\n## B\n\n')   # one card, both its lines
-        self.assertEqual(minutes_app.without_blank(md, cards[0]['at']), '## A\n\n\n## B\n\n- 負責人：[__]\n- 負責人：[__]\n')
+        self.assertEqual(minutes_app.without_blank(md, [cards[1]['at']]), '## A\n\n- 負責人：[__]\n\n## B\n\n- 負責人：[__]\n')
+        self.assertEqual(minutes_app.without_blank(md, [cards[0]['at']]), '## A\n\n\n## B\n\n- 負責人：[__]\n- 負責人：[__]\n')
+
+    def test_a_card_leads_to_its_own_line(self):
+        md = '# M\n\n## The hall\n\n- Owner: [__]\n\n## The bus\n\n- Owner: [__]\n- The owner has the key, driver: [__]\n'
+        self.assertEqual([c['find'] for c in self.cards(md)], ['Owner', 'The bus', 'The owner has the key, driver'])
+        rows = '| No. | Item | Who | When |\n|---|---|---|---|\n| 1 | Slides for the board | Mia | [__] |\n| 2 | Slides | Leo | [__] |\n'
+        self.assertEqual([(c['label'], c['find']) for c in self.cards(rows)], [('Slides for the board', 'Slides for the board'), ('Slides', 'Leo')])
 
     def test_a_stored_name_is_for_the_row_with_that_cell(self):
         md = '| 1 | 簡報修正 | [__] |\n| 2 | 簡報 | [__] |\n'
         card = self.cards(md, ('負責人', '簡報'))[0]
         self.assertEqual((card['label'], card['line']), ('負責人', '\n | 2 | 簡報 | [__]'))
+
+
+def blank_click(card: dict) -> dict:
+    """略過 on a card, as clickOut in app.js sends it."""
+    return {'kind': 'blank', 'item': card['label'], **{k: card[k] for k in ('anchor', 'row', 'line', 'like') if k in card}}
 
 
 class SkipBlankFlow(Flows):
@@ -1329,8 +1343,7 @@ class SkipBlankFlow(Flows):
         return minutes_app.todo_items(self.job(), self.md())
 
     def skip(self, *items, **more):
-        clicks = [{'kind': 'blank', 'item': i['label'], 'row': i['row'], 'line': i['line']} for i in items]
-        minutes_app.cmd_side(self.job(), json.dumps(clicks, ensure_ascii=False))
+        minutes_app.cmd_side(self.job(), json.dumps([blank_click(i) for i in items], ensure_ascii=False))
         return self.outs[-1]
 
     def campaign(self) -> dict:
@@ -1353,7 +1366,8 @@ class SkipBlankFlow(Flows):
         for path in (self.md_path, *self.job_dir.glob('*.md')):
             path.write_text(filled, encoding='utf-8')
         out = self.skip(item)
-        self.assertEqual((out['failed'], self.sent, self.md()), ([], [], filled))
+        self.assertEqual((out['failed'], self.sent, self.md(), out['can_undo']), ([], [], filled, False))
+        self.assertNotIn('略過', ' '.join(e['text'] for e in self.job().log_entries()))
 
     def test_a_blank_whose_line_is_gone_is_said(self):
         out = self.skip({'label': '沒有這一項', 'row': '一、\n沒有這一項：[__]', 'line': '一、\n沒有這一項：[__]'})
@@ -1387,11 +1401,26 @@ class SkipBlankFlow(Flows):
         self.md_path.write_text(claude, encoding='utf-8')
         for name, text in (('同步基準.md', claude), ('學習基準.md', claude), ('復原.md', MINUTES), ('復原後.md', claude)):
             (self.job_dir / name).write_text(text, encoding='utf-8')
+        job = self.job()
+        job.state['undo_of'] = 'ai'
+        job.save_state()
         self.skip(self.campaign())
         self.assertEqual((self.job_dir / '復原.md').read_text(encoding='utf-8'), MINUTES)
         skipped = self.md()
         minutes_app.cmd_undo(self.job())
         self.assertEqual(self.md(), skipped.replace('主要投放在社群平台。', '主要投放在 Threads 與 Instagram。'))
+
+    def test_undo_after_the_update_brings_back_the_blank_skipped_last(self):
+        first, last = self.items()[:2]                   # v0.4.44 kept what 略過 changed without saying whose change it was
+        self.skip(first)
+        job = self.job()
+        job.state.pop('undo_of')
+        job.save_state()
+        before = self.md()
+        self.skip(last)
+        self.assertNotEqual(self.md(), before)
+        minutes_app.cmd_undo(self.job())
+        self.assertEqual(self.md(), before)
 
     def test_the_last_skip_is_the_one_undone(self):
         first, second = self.items()[:2]
@@ -4706,6 +4735,16 @@ class AskTheAi(unittest.TestCase):
         self.assertIn('活動預算確定為 12 萬元。', md)
         self.assertNotIn('貼上的圖片', md)
 
+    def test_what_the_ai_changed_can_be_undone_after_a_blank_is_skipped(self):
+        before = self.md_path.read_text(encoding='utf-8')
+        self.change = lambda md: md.replace('10 萬元。', '12 萬元。')
+        self.main('ask', str(self.job_dir), '預算改成 12 萬元')
+        minutes_app.cmd_side(self.job(), json.dumps([blank_click(minutes_app.todo_items(self.job(), self.job().md)[0])], ensure_ascii=False))
+        skipped = self.job().md
+        self.assertEqual((skipped.count('[__]'), '12 萬元。' in skipped), (before.count('[__]') - 1, True))
+        minutes_app.cmd_undo(self.job())
+        self.assertEqual(self.job().md, skipped.replace('12 萬元。', '10 萬元。'))
+
     def test_a_request_without_pictures_reads_as_before(self):
         self.main('ask', str(self.job_dir), '主持人是王小明')
         self.assertIn('主持人是王小明', self.calls[-1]['prompt'])
@@ -5408,10 +5447,33 @@ class SidePanelClicks(unittest.TestCase):
         self.assertEqual(out['between'], [])
         self.assertEqual((out['end']['check'], out['end']['todo'], out['left'], out['alerts'], out['most']), ([], ['plan A'], {}, [], 1))
         self.assertEqual(out['sent'], [
-            ['side', 'm1', [{'kind': 'confirm', 'item': 'one', 'row': '', 'line': ''}]],
-            ['side', 'm1', [{'kind': 'skip', 'item': 'two', 'row': '', 'line': ''},
-                            {'kind': 'blank', 'item': 'owner', 'row': 'plan B', 'line': ''},
-                            {'kind': 'confirm', 'item': 'three', 'row': '', 'line': ''}]]])
+            ['side', 'm1', [{'kind': 'confirm', 'item': 'one'}]],
+            ['side', 'm1', [{'kind': 'skip', 'item': 'two'}, {'kind': 'blank', 'item': 'owner', 'row': 'plan B'}, {'kind': 'confirm', 'item': 'three'}]]])
+
+    def test_a_skipped_card_stays_away_though_its_line_reads_another_way(self):
+        out = self.run_js("""
+          const card = (key, like, row) => ({ label: 'owner', anchor: 'owner', key, like, row, line: row });
+          S.d.todo = [card(5, [7], 'plan A'), card(7, [5], 'plan B')];
+          reply = (items, n) => ({ todo: n === 1 ? [card(5, [8], 'plan A'), card(8, [5], 'plan B, the hall')] : [card(5, [], 'plan A')] });
+          sideClick({ kind: 'confirm', card: S.d.check[0] }); sideClick({ kind: 'blank', card: S.d.todo[1] });
+          await till(() => sent.length === 2); const between = show().todo;               // Claude wrote in its line meanwhile
+          await saved(); console.log(JSON.stringify({ between, end: show().todo, click: sent[1][2] }));""")
+        self.assertEqual((out['between'], out['end']), (['plan A'], ['plan A']))
+        self.assertEqual(out['click'], [{'kind': 'blank', 'item': 'owner', 'anchor': 'owner', 'row': 'plan B', 'line': 'plan B', 'like': [5]}])
+
+    def test_a_card_moves_the_preview_to_its_own_line(self):
+        out = self.run_js(js_function(self.src, 'function jumpTo(').replace('docEl()', 'page') + """
+          const at = [], $1 = 0;
+          const block = (words, blank, ...inside) => ({ textContent: words, contains: (x) => inside.includes(x), querySelector: () => (blank ? box(words) : null) });
+          const box = (words) => ({ classList: { contains: () => false, add() {}, remove() {} }, scrollIntoView: () => at.push(words), closest: () => null });
+          const inner = block('Owner: [__]', true), outer = block('The hall Owner: [__]', true, inner), other = block('Owner: [__]', true);
+          const page = { querySelectorAll: () => [block('Owner', false), outer, inner, other], querySelector: () => null, focus() {} };
+          globalThis.blinkBlanks = () => {}; globalThis.document = { createRange: () => ({ selectNodeContents() {} }) };
+          globalThis.getSelection = () => ({ removeAllRanges() {}, addRange() {} });
+          outer.querySelector = () => box('outer'); inner.querySelector = () => box('first'); other.querySelector = () => box('second');
+          S.d.todo = [{ anchor: 'Owner', line: 'a' }, { anchor: 'Owner', line: 'b' }];
+          jumpTo(S.d.todo[0]); jumpTo(S.d.todo[1]); jumpTo({ anchor: 'Owner', line: 'gone' }); console.log(JSON.stringify(at));""")
+        self.assertEqual(out, ['first', 'second', 'first'])
 
     def test_one_that_could_not_be_saved_is_back_in_its_place_and_says_why(self):
         out = self.run_js("""
@@ -5585,7 +5647,10 @@ class SidePanelClicks(unittest.TestCase):
         self.assertEqual(set(re.findall(r"sideClick\(\{ kind: '(\w+)'", self.src)), kinds | {'undo'})
         swift = (WINDOW.parent / 'MeetingRecorder.swift').read_text(encoding='utf-8')
         passed = js_function(swift, 'func sideClick(')
-        self.assertIn('"line": click["line"]', passed)
+        fields = re.findall(r'(\w+): card\.', js_consts(self.src, 'clickOut')[0])          # what tells the line of a card
+        self.assertEqual(fields, ['item', 'anchor', 'row', 'line', 'like'])
+        for field in fields:
+            self.assertIn(f'"{field}": item' if field == 'item' else f'"{field}": click["{field}"]', passed)
         self.assertIn('if kind == "undo" { return ["kind": kind] }', swift)     # left by a closed window (cmd_ask_many)
         self.assertEqual({k for line in re.findall(r'case (".+):', passed) for k in re.findall(r'"(\w+)"', line)}, kinds)
         self.assertIn('app(["side", dir.path, json], done)', swift)
@@ -5602,9 +5667,9 @@ class SidePanelClicks(unittest.TestCase):
           await window.beforeClose(); await till(() => !open);
           console.log(JSON.stringify({{ sent, order, left: [Object.keys(S.side), Object.keys(S.work)] }}));""")
         self.assertEqual(out['sent'], [
-            ['side', 'm1', [{'kind': 'confirm', 'item': 'one', 'row': '', 'line': ''}]],
+            ['side', 'm1', [{'kind': 'confirm', 'item': 'one'}]],
             ['askMany', 'm2', [{'kind': 'correct', 'item': 'x', 'text': 'y'}]],
-            ['askMany', 'm1', [{'kind': 'skip', 'item': 'two', 'row': '', 'line': ''}, {'kind': 'undo'}, {'kind': 'leave', 'name': 'Amy'},
+            ['askMany', 'm1', [{'kind': 'skip', 'item': 'two'}, {'kind': 'undo'}, {'kind': 'leave', 'name': 'Amy'},
                                {'kind': 'ask', 'text': 'next', 'pictures': [], 'refs': []}]]])
         self.assertLess(out['order'].index('done side m1'), out['order'].index('askMany m1'))   # or an earlier pick could win
         self.assertEqual(out['left'], [[], ['m1']])                                     # m1's sentence is still being done
@@ -5648,6 +5713,102 @@ class SidePanelClicks(unittest.TestCase):
         for one in asking:
             one.join(10)
         self.assertEqual(order, [0, 1, 2, 3])
+
+
+class NamesFollowTheirSentences(unittest.TestCase):
+    """Claude gives the minutes other words, then a voice gets another name: its own sentences get it, and those about
+    somebody else of the old name do not."""
+
+    def after(self, was: str, now: str, name='Kai', back=False) -> str:
+        """`now` once voice B, called `name` by mistake while the minutes read `was`, is put right as Leo. `back`: the
+        minutes read as they did again before that."""
+        import speakers
+        folder, people = Path(tempfile.mkdtemp(prefix='job-')), ['Amy', name, 'Leo']
+        self.addCleanup(shutil.rmtree, folder)
+        (folder / '人員.json').write_text(json.dumps({'people': people, 'speakers': {}}), encoding='utf-8')
+        top = f'# M\n\n- Attendees: {", ".join(people)}\n\n## Notes\n\n'
+        named = speakers.name_voice(folder, top + was, 'B', '', name, people)
+        speakers.keep_spots(folder, named, top + now)
+        if back:
+            speakers.keep_spots(folder, top + now, named)
+            now = named[len(top):]
+        md = speakers.name_voice(folder, top + now, 'B', name, 'Leo', people)
+        self.assertTrue(md.startswith(top))              # who was there is the meeting's own list
+        return md[len(top):]
+
+    def test_a_sentence_put_another_way(self):
+        both = '- Speaker B explained that the venue costs 10 thousand.\n- Kai checks the contract.\n'
+        for now, right in (
+                ('- The venue costs 10 thousand, Kai said.\n- The contract goes to Kai for a check.\n',
+                 '- The venue costs 10 thousand, Leo said.\n- The contract goes to Kai for a check.\n'),
+                ('- Kai will check the contract by Friday.\n- The venue costs 10 thousand, Kai said.\n',       # and the other way round
+                 '- Kai will check the contract by Friday.\n- The venue costs 10 thousand, Leo said.\n'),
+                ('- The venue costs 10 thousand, Kai said. The contract goes to Kai.\n',                        # in one line
+                 '- The venue costs 10 thousand, Leo said. The contract goes to Kai.\n')):
+            self.assertEqual(self.after(both, now), right)
+        self.assertEqual(self.after('- Speaker B 說明場地費 10 萬元。\n- Kai 負責合約。\n', '- 場地費 10 萬元，由 Kai 說明。合約由 Kai 負責。\n'),
+                         '- 場地費 10 萬元，由 Leo 說明。合約由 Kai 負責。\n')
+        for was, now in (('| 1 | Tent | Speaker B |\n', '| 2 | The tent | Kai |\n'),                               # a row, whatever its number
+                         ('| 1 | Book the hall. Pay for it. | Speaker B | Friday |\n', '| 1 | Book the hall. Pay for it. | Kai | Monday |\n'),
+                         ('- Speaker B calls the hotel today.\n- Amy agrees.\n', '- Kai calls the hotel.\n- Amy agrees.\n')):
+            self.assertEqual(self.after(was, now), now.replace('Kai', 'Leo'))
+        self.assertEqual(self.after('- Speaker B books the hall for the launch.\n', '- Kai now books the hall for the launch, and the bill goes to Kai.\n'),
+                         '- Leo now books the hall for the launch, and the bill goes to Kai.\n')
+
+    def test_two_sentences_with_the_same_words(self):
+        # each says something else of Kai: the one with the voice's own words is the voice's, wherever it is now
+        self.assertEqual(self.after('| 1 | Speaker B pays the hotel |\n| 2 | The hotel pays Kai |\n', '| 1 | The hotel pays Kai |\n| 2 | Kai pays the hotel |\n'),
+                         '| 1 | The hotel pays Kai |\n| 2 | Leo pays the hotel |\n')
+        # one more of them is written further down: the nearest is the voice's
+        self.assertEqual(self.after('- Speaker B calls the hotel today.\n- Amy agrees.\n', '- Kai calls the hotel.\n- Amy agrees.\n- Kai calls the hotel.\n'),
+                         '- Leo calls the hotel.\n- Amy agrees.\n- Kai calls the hotel.\n')
+
+    def test_two_sentences_of_one_voice_made_one(self):
+        costs, both = '- Speaker B explained that the venue costs 10 thousand.\n', '- The venue costs 10 thousand, and Kai checks the contract.\n'
+        self.assertEqual(self.after(costs + '- Speaker B checks the contract.\n', both), both.replace('Kai', 'Leo'))
+        self.assertEqual(self.after(costs + '- Kai checks the contract.\n', '- The venue costs 10 thousand, which Kai checks.\n- Kai checks the contract.\n'),
+                         '- The venue costs 10 thousand, which Leo checks.\n- Kai checks the contract.\n')       # what Kai does is still said
+
+    def test_a_sentence_about_the_other_person_stays(self):
+        costs, checks = '- Speaker B explained that the venue costs 10 thousand.\n', '- Kai checks the contract.\n'
+        for was, now in ((costs, '- The contract goes to Kai for a check.\n'),                                  # in its place
+                         (costs + checks, '- The venue costs 10 thousand.\n- The contract goes to Kai.\n'),    # without the voice's name
+                         (costs + checks, '- The venue costs 10 thousand, and Kai checks the contract.\n'),     # both in one, only one name left
+                         ('- The venue costs 10 thousand.\n' + checks, '- Kai said the venue costs 10 thousand.\n' + checks),    # whose it is, nobody knows
+                         ('- The venue costs 10 thousand, says Speaker B.\n', '- Kai asked Kai why the venue costs 10 thousand.\n')):
+            self.assertEqual(self.after(was, now), now)
+        self.assertEqual(self.after('- Speaker B 請假。\n', '- 王小明付款。\n', '王小明'), '- 王小明付款。\n')          # nothing in common but the name
+
+    def test_the_sentence_about_the_other_person_takes_its_place(self):
+        amy, contract, slides = '- Amy agrees.\n', '- {} will send the contract by Friday.\n', '- Kai will send the slides on Monday.\n'
+        was = amy + contract.format('Speaker B') + slides
+        self.assertEqual(self.after(was, amy + slides), amy + slides)                       # a colleague took the voice's line out
+        self.assertEqual(self.after(was, contract.format('Kai') + amy + slides), contract.format('Leo') + amy + slides)       # or moved it
+        self.assertEqual(self.after(was, contract.format('Kai') + amy + slides, back=True), amy + contract.format('Leo') + slides)
+        # the two made one, and the name in it is about what Kai does
+        party, one = '- Speaker B will check the price of the hall for the party in June.\n', '- Kai will check the contract.\n'
+        now = '- Kai will check the contract, and the price of the hall for the party in June is open.\n'
+        self.assertEqual(self.after(party + one, now), now)
+
+    def test_a_place_is_remembered_when_the_words_change_a_lot(self):
+        costs, checks = '- Speaker B explained that the venue costs 10 thousand.\n', '- Kai checks the contract.\n'
+        self.assertEqual(self.after(costs + checks, '- The venue costs 10 thousand.\n' + checks, back=True), costs.replace('Speaker B', 'Leo') + checks)     # and come back
+        other = '- Kai will send flyers, posters and a banner to every shop in town.\n'                                        # the same beginning
+        self.assertEqual(self.after('- Speaker B will send the contract by Friday.\n', other), other.replace('Kai', 'Leo'))
+        self.assertEqual(self.after('- Speaker B asks for the slides today.\n- Amy asks for the price by Friday.\n',              # what Amy did is the voice's now
+                                    '- Kai asks for the price by Friday.\n- Amy will send it.\n'),
+                         '- Leo asks for the price by Friday.\n- Amy will send it.\n')
+
+    def test_the_same_words_around_two_names(self):
+        for was in ('- Amy sends the slides by Friday.\n- Speaker B will send the contract.\n- Amy prints them by Friday.\n- Kai will send the bill.\n',
+                    '| 1 | Slides for the board | Speaker B | Friday |\n| 2 | Flyers for the board | Kai | Friday |\n'):
+            self.assertEqual(self.after(was, was.replace('Speaker B', 'Kai')), was.replace('Speaker B', 'Leo'))
+
+    def test_a_name_with_a_full_stop(self):
+        self.assertEqual(self.after('- Amy agrees. Speaker B sends the price on Friday.\n', '- The price comes on Friday from J. Chen. Amy agrees.\n', 'J. Chen'),
+                         '- The price comes on Friday from Leo. Amy agrees.\n')
+        self.assertEqual(self.after('- Speaker B sends the price.\n', '- J. Chen sends the price.\n- Amy agrees.\n', 'J. Chen'),
+                         '- Leo sends the price.\n- Amy agrees.\n')
 
 
 class SavedTogether(unittest.TestCase):
@@ -5711,7 +5872,7 @@ class SavedTogether(unittest.TestCase):
         self.sent.clear()
 
     def skip(self, *cards) -> dict:
-        return self.side(*({'kind': 'blank', 'item': c['label'], 'row': c['row'], 'line': c['line']} for c in cards))
+        return self.side(*(blank_click(c) for c in cards))
 
     def cards(self) -> list[dict]:
         return minutes_app.todo_items(self.job(), self.job().md)
@@ -5785,6 +5946,77 @@ class SavedTogether(unittest.TestCase):
         self.side({'kind': 'speaker', 'group': 'C', 'name': 'Zoe'})
         self.assertEqual(self.last_row(), '- Zoe offers the venue.')
 
+    def test_a_name_the_ai_wrote_later_is_the_voices_too(self):
+        # nothing in the minutes was Mia's when the voice got that name; then the AI writes who said it
+        base = self.job().md.replace('Speaker B', 'Amy').replace('講者 B', 'Amy').rstrip('\n')
+        self.minutes(base + '\n- The venue costs 10 thousand.\n')
+        self.side({'kind': 'speaker', 'group': 'B', 'name': 'Mia'})
+        listed = next(x for x in self.job().md.splitlines() if '與會人員' in x)
+        self.assertIn('Mia', listed)
+        job = self.job()
+        minutes_app.speakers.keep_spots(job.dir, job.md, job.md.replace('- The venue costs', '- Mia says the venue costs'))
+        job.write_md(job.md.replace('- The venue costs', '- Mia says the venue costs'))
+        self.side({'kind': 'speaker', 'group': 'B', 'name': 'Zoe'})
+        self.assertEqual(self.last_row(), '- Zoe says the venue costs 10 thousand.')
+        self.assertEqual(next(x for x in self.job().md.splitlines() if '與會人員' in x), listed.replace('Mia', 'Zoe'))
+
+    def test_a_voice_taken_off_is_followed_until_it_is_put_back(self):
+        self.row('| 3 | Plan | Speaker B | [__] |')
+        self.side({'kind': 'speaker', 'group': 'B', 'name': 'Mia'})
+        self.side({'kind': 'drop', 'group': 'B'})
+        self.skip(self.cards()[-1])
+        self.side({'kind': 'back', 'group': 'B'}, {'kind': 'speaker', 'group': 'B', 'name': 'Zoe'})
+        self.assertEqual(self.last_row(), '| 3 | Plan | Zoe |  |')
+
+    def test_a_voice_of_the_same_name_as_one_taken_off(self):
+        # one person heard as two: B is taken off, and what the AI writes of that person later is C's
+        self.minutes(minutes_app.speakers.letter('[BC]').sub('Amy', self.job().md).rstrip('\n') + '\n- The venue costs 10 thousand.\n')
+        self.side({'kind': 'speaker', 'group': 'B', 'name': 'Mia'}, {'kind': 'speaker', 'group': 'C', 'name': 'Mia'})
+        self.side({'kind': 'drop', 'group': 'B'})
+        self.job().write_md(self.job().md.replace('- The venue costs', '- Mia says the venue costs'))
+        self.job().write_md(self.job().md.rstrip('\n') + '\n- Mia pays the deposit.\n')
+        self.side({'kind': 'speaker', 'group': 'C', 'name': 'Zoe'})
+        self.assertEqual(self.job().md.splitlines()[-2:], ['- Zoe says the venue costs 10 thousand.', '- Mia pays the deposit.'])
+
+    def test_a_line_about_that_person_after_the_ai_wrote_the_name(self):
+        self.minutes(minutes_app.speakers.letter('B').sub('Amy', self.job().md).rstrip('\n') + '\n- The venue costs 10 thousand.\n')
+        self.side({'kind': 'speaker', 'group': 'B', 'name': 'Mia'})
+        for was, now in (('10 thousand', '12 thousand'), ('- The venue costs', '- Mia says the venue costs'),
+                         ('12 thousand.\n', '12 thousand.\n- Mia pays the deposit.\n')):
+            self.job().write_md(self.job().md.replace(was, now))
+        self.side({'kind': 'speaker', 'group': 'B', 'name': 'Zoe'})
+        self.assertEqual(self.job().md.splitlines()[-2:], ['- Zoe says the venue costs 12 thousand.', '- Mia pays the deposit.'])
+
+    def named(self, speakers: dict, spots: dict):
+        path = self.job_dir / '人員.json'
+        data = json.loads(path.read_text(encoding='utf-8')) if path.is_file() else {}
+        path.write_text(json.dumps({**data, 'speakers': speakers, 'spots': spots}), encoding='utf-8')
+
+    def test_names_the_ai_writes_one_after_another(self):
+        # as v0.4.44 kept it: not known where the name stands, so wherever it does
+        self.named({'C': 'Kay'}, {'C': []})
+        for line in ('- Kay offers the venue.', '- Kay sends the price.'):
+            self.job().write_md(self.job().md.rstrip('\n') + f'\n{line}\n')
+        self.side({'kind': 'speaker', 'group': 'C', 'name': 'Zoe'})
+        self.assertEqual(self.job().md.splitlines()[-2:], ['- Zoe offers the venue.', '- Zoe sends the price.'])
+
+    def test_a_name_of_two_voices_the_ai_writes_later(self):
+        self.minutes(self.job().md.replace('講者 B', 'Amy'))
+        self.side({'kind': 'speaker', 'group': 'B', 'name': 'Kay'}, {'kind': 'speaker', 'group': 'C', 'name': 'Kay'})
+        self.job().write_md(self.job().md.rstrip('\n') + '\n- Kay calls the hotel.\n')
+        self.side({'kind': 'speaker', 'group': 'C', 'name': 'Zoe'})
+        self.assertEqual(self.last_row(), '- Kay calls the hotel.')          # whose line it is, nobody knows
+
+    def test_a_name_of_two_voices_is_once_in_the_list_of_people(self):
+        # the AI wrote the name for both; one of the two is somebody else
+        self.minutes('# M\n\n- Attendees: Amy Chen(Amy), Mia\n\n## Notes\n\n- Amy explained the plan.\n- Amy Chen(Amy) asked for the price.\n')
+        minutes_app.save_meeting_people(self.job(), ['Amy Chen(Amy)', 'Mia'])
+        self.named({'B': 'Amy Chen(Amy)'}, {})
+        self.side({'kind': 'speaker', 'group': 'A', 'name': 'Amy'})
+        self.side({'kind': 'speaker', 'group': 'B', 'name': 'Leo'})
+        self.assertEqual([x for x in self.job().md.splitlines() if 'Attendees' in x or 'asked' in x],
+                         ['- Attendees: Amy Chen(Amy)、Mia、Leo', '- Leo asked for the price.'])
+
     def test_a_blank_whose_card_was_drawn_before_the_voice_got_its_name(self):
         for first, then in (('', 'Mia'), ('Mia', 'Zoe')):
             card = self.row('| 3 | Speaker C offers | Kai | [__] |')
@@ -5848,7 +6080,9 @@ class SavedTogether(unittest.TestCase):
         self.assertEqual(self.skip(second)['failed'], [])
         self.assertEqual(self.job().md, '# M\n\n## A\n\n- Owner: [__]\n\n## B\n\n')
         self.minutes('# M\n\n## A\n\n- Owner: [__]\n\n## B\n\n- Owner: [__]\n- Place: here\n- Owner: [__]\n')
-        self.skip(self.cards()[1])                       # two under one heading are one card: both go
+        self.skip(self.cards()[1])                       # two under one heading are one card, which stays for the other
+        self.assertEqual(self.job().md, '# M\n\n## A\n\n- Owner: [__]\n\n## B\n\n- Place: here\n- Owner: [__]\n')
+        self.skip(self.cards()[1])
         self.assertEqual(self.job().md, '# M\n\n## A\n\n- Owner: [__]\n\n## B\n\n- Place: here\n')
         self.minutes('# M\n\n## A\n\n- Owner: Amy\n\n## B\n\n- Owner: [__]\n')      # A's is filled meanwhile
         self.assertEqual((self.skip(first)['failed'], self.sent), ([], []))
@@ -5865,9 +6099,12 @@ class SavedTogether(unittest.TestCase):
             return len(out['failed']), self.sent
         for now in ('| 1 | The hall | A | for 3 days |', '| 1 | The hall |  | for  days |'):          # filled in, or only taken out
             self.assertEqual(said(now), (0, []), now)
-        for now in ('| 1 | The big hall | [__] | for [__] days |', '| 1 | The hall | A | for [__] days |', '| 1 | The hall | [__] or B | for [__] days |',
-                    '| 1 | The venue | [__] | for [__] days |', '| 1 | The hall | [__] |', ''):       # it may be another blank by now: said, and left
+        for now in ('| 1 | The big hall | [__] | for [__] days |', '| 1 | The hall | [__] or B | for [__] days |',
+                    '| 1 | The hall | A or [__] | for 3 days |', '| 1 | The venue | [__] | for [__] days |', ''):       # said, and left as it is
             self.assertEqual(said(now), (1, []), now)
+        for now, left in (('| 1 | The hall | A | for [__] days |', '| 1 | The hall | A |  |'), ('| 1 | The hall | [__] |', '| 1 | The hall |  |')):
+            self.assertEqual(said(now)[0], 0, now)       # one of the two is filled in: the other goes
+            self.assertIn(left, self.job().md)
         self.assertEqual(said(row)[0], 0)
         self.assertIn('| 1 | The hall |  |  |', self.job().md)
 
@@ -5888,14 +6125,99 @@ class SavedTogether(unittest.TestCase):
                     self.assertEqual(self.skip(card)['failed'], [])
                     self.assertEqual(self.job().md.splitlines()[-4:],
                                      [r.replace('[__]', '').replace('|  |', '|  |') if n == gone else r for n, r in enumerate(now)])
+        # the row put in above it has the same name
+        self.minutes(table('九、', '| 1 | Price | Amy | [__] |', *moved))
+        self.assertEqual(self.skip(friday)['failed'], [])
+        self.assertEqual(self.job().md.splitlines()[-4:], ['| 1 | Price | Amy | [__] |', moved[0], moved[1].replace('[__]', ''), moved[2]])
         # filled in and moved: nothing to do; two that read alike but for the number: never the wrong one
         self.minutes(table('九、', now[0], moved[0].replace('[__]', 'May 2'), *moved[1:]))
         self.assertEqual((self.skip(venue)['failed'], self.sent), ([], []))
         self.minutes(table('九、', '| 1 | Price | [__] | Friday |', '| 2 | Price | [__] | Friday |'))
         first = self.cards()[-2]
-        for now in (['| 2 | Price | Amy | Friday |', '| 3 | Price | [__] | Friday |'], ['| 3 | Price | [__] | Friday |', '| 4 | Price | [__] | Friday |']):
-            self.minutes(table('九、', '| 1 | Page | Kai | Sunday |', *now))
-            self.assertEqual((len(self.skip(first)['failed']), self.sent), (1, []))
+        self.minutes(table('九、', '| 1 | Page | Kai | Sunday |', '| 2 | Price | Amy | Friday |', '| 3 | Price | [__] | Friday |'))
+        self.assertEqual((self.skip(first)['failed'], self.sent), ([], []))
+        self.minutes(table('九、', '| 1 | Page | Kai | Sunday |', '| 3 | Price | [__] | Friday |', '| 4 | Price | [__] | Friday |'))
+        self.assertEqual((self.skip(first)['failed'], self.job().md.count('| Price | [__] | Friday |')), ([], 1))
+
+    def test_a_line_that_got_other_words_beside_its_blank(self):
+        # the user or the AI wrote in it, or above it, and its card was clicked before the window had read that
+        head = '| 項次 | 項目 | 負責 | 備註 |\n|---|---|---|---|\n'
+        page, price, draft = '| 1 | The page | [__] | ask the office |\n', '| 2 | The price | [__] |  |\n', '- The draft goes out by [__].\n'
+        was = f'{self.job().md.rstrip(chr(10))}\n\n## 九、場地\n\n{head}{page}{price}\n### (b) Launch\n\n{draft}\n### (c) Mail\n\n- Amy writes it.\n'
+        for label, line, now in (
+                ('The page', page, '| 1 | The page | [__] | ask the city office |\n'),
+                ('The page', '九、場地', '九、會場'),                                               # the title above it
+                ('The price', price, '| 3 | The price | [__] |  |\n'),                              # another number, and nothing after the blank
+                ('The draft goes out by', '### (b) Launch', '### (a) Hall\n\n- Booked.\n\n### (c) Launch'),
+                ('The draft goes out by', f'### (b) Launch\n\n{draft}\n### (c) Mail\n\n', f'### (b) Mail\n\n{draft}')):        # another topic
+            with self.subTest(label=label, now=now):
+                self.minutes(was)
+                card = next(c for c in self.cards() if c['label'] == label)
+                now = was.replace(line, now)
+                self.assertNotEqual(now, was)
+                self.minutes(now)
+                self.assertEqual(self.skip(card)['failed'], [])
+                own = next(x for x in now.splitlines() if label in x)
+                left = [x.replace('[__]', '') for x in now.splitlines() if x != own or x.startswith('|')]
+                self.assertEqual([x for x in self.job().md.replace('[__]', '').splitlines() if x], [x for x in left if x])
+                self.assertNotIn(own, self.job().md)
+                self.assertEqual(self.job().md.count('[__]'), now.count('[__]') - 1)
+        r = json.loads((self.job_dir / 'result.json').read_text(encoding='utf-8'))
+        r['todo'] = [{'label': 'Deadline', 'line': 'the draft'}]
+        (self.job_dir / 'result.json').write_text(json.dumps(r, ensure_ascii=False), encoding='utf-8')
+        self.minutes(was.replace(draft, '- Amy writes the draft, it goes out by [__].\n'))
+        card = next(c for c in self.cards() if c['label'] == 'Deadline')
+        self.minutes(self.job().md.replace('Amy writes the', 'Mia writes the'))                 # beside its clause
+        self.assertEqual(self.skip(card)['failed'], [])
+        self.assertIn('\n- Mia writes the draft.\n', self.job().md)
+
+    def test_a_card_named_after_its_heading(self):
+        # the line of such a card is only a blank: it is told by its heading, whatever the number, and by the lines beside it
+        base = self.job().md.rstrip('\n')
+        self.minutes(f'{base}\n\n## 九、The hall\n\n- Booked for May.\n- [__]\n')
+        card = self.cards()[-1]
+        self.assertIn('The hall', card['label'])
+        now = base.replace('流量', '訪客') + '\n\n## 十、The hall\n\n- Booked for May.\n- [__]\n'
+        self.assertNotIn(base, now)
+        self.minutes(now)
+        self.assertEqual((self.skip(card)['failed'], self.last_row()), ([], '- Booked for May.'))
+        # and one named after its own words, not after every line under a heading that has them
+        self.minutes(f'{base}\n\n## 九、The hall\n\n- The hall: [__]\n- Booked for May.\n')
+        card = self.cards()[-1]
+        self.minutes(f'{base}\n\n## 十、The hall\n\n- The hall: [__]\n- Booked for June.\n')
+        self.assertEqual((self.skip(card)['failed'], self.last_row()), ([], '- Booked for June.'))
+        self.assertNotIn('The hall: ', self.job().md)
+
+    def test_a_line_that_got_more_words_while_another_changed(self):
+        # one line anywhere else, or one under a heading with the card's name, is not a second one it could be
+        base = self.job().md.rstrip('\n')
+        for top, was, now, left in ((base.replace('KOL', 'KOX'), '- [__]\n- Booked for May.', '- [__], to be confirmed\n- Booked for May.', '- to be confirmed'),
+                                    (base, '- Hall: [__]\n- Booked for May.', '- Hall: [__], to be confirmed\n- Booked for June.', '- to be confirmed')):
+            self.minutes(f'{base}\n\n## 9. Hall costs\n\n{was}\n')
+            card = self.cards()[-1]
+            self.minutes(f'{top}\n\n## 9. Hall costs\n\n{now}\n')
+            self.assertEqual((self.skip(card)['failed'], self.job().md.splitlines()[-2]), ([], left))
+
+    def test_two_cards_of_one_name_under_headings_that_got_another_letter(self):
+        base = self.job().md.rstrip('\n')
+        self.minutes(f'{base}\n\n### (a) Hall\n\n- Owner: [__]\n\n### (b) Bus\n\n- Owner: [__]\n')
+        hall = self.cards()[-2]
+        self.minutes(f'{base}\n\n### (a) Page\n\n- Done.\n\n### (b) Hall\n\n- Owner: [__]\n\n### (c) Bus\n\n- Owner: [__]\n')
+        self.assertEqual(self.skip(hall)['failed'], [])
+        self.assertEqual(self.job().md[len(base):].split(), '### (a) Page - Done. ### (b) Hall ### (c) Bus - Owner: [__]'.split())
+
+    def test_a_card_whose_line_is_gone_is_said_though_another_has_its_name(self):
+        rows = ['| 1 | Slides | [__] | first draft |', '| 2 | Slides | [__] | second draft |']
+        base = f'{self.job().md.rstrip(chr(10))}\n\n## 九、待辦\n\n| 項次 | 項目 | 負責 | 備註 |\n|---|---|---|---|\n'
+        self.minutes(base + '\n'.join(rows) + '\n')
+        first = self.cards()[-2]
+        self.minutes(base + rows[1] + '\n')
+        out = self.skip(first)
+        self.assertEqual((len(out['failed']), self.sent, out['todo'][-1]['row'].split('\n')[1]), (1, [], ' | 2 | Slides | [__] | second draft'))
+        self.minutes(base + rows[0] + '\n')
+        only = self.cards()[-1]
+        self.minutes(base + '\n'.join(r.replace('draft', 'version') for r in rows) + '\n')         # two that could be it
+        self.assertEqual((len(self.skip(only)['failed']), self.sent), (1, []))
 
     def test_two_cards_of_one_line_skipped_together(self):
         self.row('| 3 | Venue | [__] | [__] |')

@@ -1339,8 +1339,11 @@ async function savedFirst() {
 function jumpTo(item) {
   const el = docEl();
   const blocks = [...el.querySelectorAll('p, li, tr, h1, h2, h3')];
-  const hit = blocks.find((b) => b.textContent.includes(item.anchor) && b.querySelector('.blank'))
-           || blocks.find((b) => b.textContent.includes(item.anchor));
+  const named = blocks.filter((b) => b.textContent.includes(item.anchor) && b.querySelector('.blank'));
+  const own = named.filter((b) => !named.some((x) => x !== b && b.contains(x)));       // a list item, not the one it is in
+  // of the lines with these words, the one this card is for
+  const lines = [...new Set((S.d.todo || []).filter((x) => x.anchor === item.anchor).map((x) => x.line))];
+  const hit = own[lines.indexOf(item.line)] || own[0] || blocks.find((b) => b.textContent.includes(item.anchor));
   const target = hit ? (hit.querySelector('.blank') || hit) : el.querySelector('.blank');
   const prompt = $('#promptInput');
   if (prompt) prompt.value = t('fill_prefix', item.label);
@@ -1546,7 +1549,7 @@ async function saveSide(id) {
 const sideClicks = (id = S.sel) => (S.side[id] ? [...S.side[id].now, ...S.side[id].waits] : []);
 // one of them still changes the minutes or who was there (確認無誤 and 略過 on a guess only take the card off)
 const sideChanges = (id = S.sel) => sideClicks(id).some((x) => x.kind !== 'confirm' && x.kind !== 'skip');
-const clickOut = ({ kind, card, group, name }) => (card ? { kind, item: card.label, row: card.row || '', line: card.line || '' } : { kind, group, name });
+const clickOut = ({ kind, card, group, name }) => (card ? { kind, item: card.label, anchor: card.anchor, row: card.row, line: card.line, like: card.like } : { kind, group, name });
 
 // the side panel's lists with every click and every 修改 already done, saved or not
 function sideNow() {
@@ -1560,7 +1563,9 @@ function sideNow() {
     if (kind === 'undo') continue;                 // what it brings back shows once it is there
     if (kind === 'blank') {                        // every card for its line: all the blanks on it go (blank_of in minutes_app.py)
       const rows = now.todo.filter((x) => x.row === card.row), same = rows.filter((x) => x.line === card.line);
-      const gone = same.length ? same : rows.length ? rows : now.todo.filter((x) => x.line === card.line);
+      const read = same.length ? same : rows.length ? rows : now.todo.filter((x) => x.line === card.line);
+      // or its line reads another way by now: the one of that name that was not there
+      const gone = read.length ? read : now.todo.filter((x) => x.label === card.label && !(card.like || []).includes(x.key));
       now.todo = now.todo.filter((x) => !gone.includes(x));
     } else if (card) take(now.check, (x) => x.label === card.label);
     else if (kind === 'speaker') { now.names[group] = name; take(now.silent, (n) => n === name); }

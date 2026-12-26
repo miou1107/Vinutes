@@ -27,8 +27,10 @@ The print model (about 28 MB) is downloaded once by recorder/install.sh into $MI
 """
 from __future__ import annotations
 
+import bisect
 import difflib
 import hashlib
+import itertools
 import json
 import re
 import subprocess
@@ -684,7 +686,12 @@ def _people_file(job: Path) -> dict:
 
 
 def _spot(md: str, at: int, size: int) -> list:
-    return [md[max(0, at - SPOT):at], md[at + size:at + size + SPOT]]
+    """What stands around a name: more of it when the same stands around that name elsewhere."""
+    for n in range(SPOT, 5 * SPOT + 1, SPOT):
+        pair = [md[max(0, at - n):at], md[at + size:at + size + n]]
+        if md.count(pair[0] + md[at:at + size] + pair[1]) == 1:
+            break
+    return pair
 
 
 def _found(md: str, name: str, spots) -> list[int]:
@@ -715,6 +722,16 @@ def _whole_name(md: str, name: str, others=()) -> list[int]:
     return at
 
 
+ATTENDEES = re.compile(r'^[ \t]*(?:[*+-][ \t]+)?(?:\*\*)?(?:與會人員|出席人員|Attendees)[ \t]*(?:\*\*)?[ \t]*[：:]'
+                       r'[ \t]*(?:\*\*)?[ \t]*(?P<names>[^\n]*)$', re.M | re.I)   # one line, and **與會人員：** kept
+
+
+def _in_text(md: str, name: str, others=()) -> list[int]:
+    """_whole_name(), but not on the line that says who was there: the meeting's list writes that one."""
+    there = ATTENDEES.search(md)
+    return [i for i in _whole_name(md, name, others) if not there or not there.start() <= i < there.end()]
+
+
 def own_places(md: str, group_key: str, name: str, names: dict, spots: dict, others=()) -> list[int]:
     """Where a voice's own name stands in the minutes: at its spots. When those are not known (the AI wrote the name
     itself: a voice Vinutes knew, a guess; or older minutes) wherever the name stands as a name of its own, unless
@@ -722,7 +739,7 @@ def own_places(md: str, group_key: str, name: str, names: dict, spots: dict, oth
     the lines about that person stay theirs."""
     at = _found(md, name, spots.get(group_key))
     if not at and spots.get(group_key, []) == [] and name not in [n for g, n in names.items() if g != group_key]:
-        at = _whole_name(md, name, others)
+        at = _in_text(md, name, others)
     return at
 
 
@@ -801,46 +818,98 @@ def with_letters(marked: str) -> str:
 LINE_MARK = re.compile(r'\s*(?:[-*+]\s+|\d+[.)]\s+|\|\s*\d+\s*(?=\|))?')    # a list mark, or a table row's number
 
 
-def _once(lines: list[str]) -> dict:
-    """{a line without its mark: where that starts}; a line that is there twice is left out."""
-    found, at = {}, 0
-    for line in lines:
-        mark = LINE_MARK.match(line).end()
-        found.setdefault(line[mark:], []).append(at + mark)
-        at += len(line)
-    return {words: where[0] for words, where in found.items() if len(where) == 1}
+# what tells what a sentence is about: words of three letters or more, figures, each character of a script without spaces
+TELLING = re.compile(r'[A-Za-z\u00c0-\u024f]{3,}|\d+|[^\W\d_A-Za-z\u00c0-\u024f]')
+SENTENCE_END, CLAUSE_END = re.compile(r'(?<=[。！？；!?;])|(?<=\.)(?= )'), re.compile(r'[,，、;；:：]')
 
 
-def keep_spots(job: Path, old: str, new: str):
+def _about(words: str, names: list[str]) -> set[str]:
+    """What some words are about, whoever is named in them."""
+    named = '|'.join(re.escape(n) for n in sorted(names, key=len, reverse=True))
+    return {w.casefold() for w in TELLING.findall(re.sub(named, ' ', words[LINE_MARK.match(words).end():]))}
+
+
+def _sentences(md: str, names: list[str]) -> list[str]:
+    """The minutes sentence by sentence, a table row in one piece. A name with a full stop in it is not cut."""
+    found = []
+    for line in md.split('\n'):
+        inside = {i for n in names for m in re.finditer(re.escape(n), line) for i in range(m.start() + 1, m.end())}
+        ends = [] if line.lstrip().startswith('|') else [m.start() for m in SENTENCE_END.finditer(line)]
+        cuts = [0, *(i for i in ends if 0 < i < len(line) and i not in inside), len(line) + 1]
+        found += [f'{line}\n'[i:j] for i, j in zip(cuts, cuts[1:])]
+    return found
+
+
+def _said_again(a: list[str], b: list[str], names: list[str]) -> dict:
+    """{a sentence of `a`: the one of `b` that says it}, by their numbers. The same words, wherever they stand now, or
+    other words about the same: at least half of what the two are about is in both. The closest two go together first
+    and none goes twice, so that a sentence about somebody else stays theirs."""
+    to, gone, came = {}, [], []
+    for tag, i1, i2, j1, j2 in difflib.SequenceMatcher(None, a, b, autojunk=False).get_opcodes():
+        if tag == 'equal':
+            to.update(zip(range(i1, i2), range(j1, j2)))
+        else:
+            gone += range(i1, i2)
+            came += range(j1, j2)
+    words = lambda line: line[LINE_MARK.match(line).end():]  # noqa: E731
+    was, now = {i: _about(a[i], names) for i in gone}, {j: _about(b[j], names) for j in came}
+    pairs = [(2 * len(was[i] & now[j]) / (len(was[i]) + len(now[j])), words(a[i]) == words(b[j]), -abs(i - j), i, j)
+             for i in gone for j in came if was[i] & now[j]]
+    for close, *_, i, j in sorted(pairs, reverse=True):
+        if close >= 0.5 and i not in to and j in now:
+            to[i] = j
+            del now[j]
+    return to
+
+
+def _same_place(line: str, now: str, off: int, name: str, others: list[str]):
+    """Where the name at `off` in a sentence stands in its new words, or None. When it moved, the first stays the first."""
+    here, there = _whole_name(line, name, others), _whole_name(now, name, others)
+    kept = next((q + off - p for p, q, n in difflib.SequenceMatcher(None, line, now, autojunk=False).get_matching_blocks()
+                 if p <= off and off + len(name) <= p + n), None)
+    return kept if kept in there else there[here.index(off)] if off in here and len(here) == len(there) else None
+
+
+def keep_spots(job: Path, old: str, new: str, off: dict | None = None):
     """The minutes get other words: a voice's name in them is remembered by what stands around it now too, or a later
-    name for that voice would miss it. A line that moved, or a table row with another number, takes its places along.
-    The old spots stay, for when the words come back."""
+    name for that voice would miss it. The old spots stay, for when the words come back, but not one that by now stands
+    in what was said of somebody else. A voice whose name stood nowhere has the lines that get it now. `off`: the
+    voices taken off with the names they had, as they may be put back."""
     data = _people_file(job)
     names, spots = data.get('speakers'), data.get('spots')
     if old == new or not isinstance(names, dict) or not isinstance(spots, dict):
         return
-    places = [(g, len(n), at) for g, n in names.items() if isinstance(n, str) for at in _found(old, n, spots.get(g))]
-    if not places:
-        return
-    a, b = ([f'{line}\n' for line in text.split('\n')] for text in (old, new))
-    same, alike, i, j = [], [], 0, 0                  # what both texts have: where in old, where in new, how long
-    for tag, i1, i2, j1, j2 in difflib.SequenceMatcher(None, a, b, autojunk=False).get_opcodes():
-        x, y = ''.join(a[i1:i2]), ''.join(b[j1:j2])
-        if tag == 'equal':
-            same.append((i, j, len(x)))
-        elif tag == 'replace':
-            alike += [(i + p, j + q, n) for p, q, n in
-                      difflib.SequenceMatcher(None, x, y, autojunk=False).get_matching_blocks()]
-        i, j = i + len(x), j + len(y)
-    now = _once(b)
-    both = same + [(at, now[words], len(words)) for words, at in _once(a).items() if words in now] + alike
-    grew = False
-    for g, size, at in places:
-        to = next((q + at - p for p, q, n in both if p <= at and at + size <= p + n), None)
-        if to is not None and _spot(new, to, size) not in spots[g]:
-            spots[g].append(_spot(new, to, size))
-            grew = True
-    if grew:
+    on, before = {g: n for g, n in names.items() if isinstance(n, str) and n}, dict(spots)
+    names = {**{g: n for g, n in (off or {}).items() if isinstance(n, str) and n}, **on}
+    others = [n for n in data.get('people') or [] if isinstance(n, str) and n] + list(names.values())
+    for g, name in on.items():
+        if spots.get(g, []) is None and not _in_text(old, name, others) and list(on.values()).count(name) == 1:
+            spots[g] = [_spot(new, at, len(name)) for at in _in_text(new, name, others)] or None
+    places = {g: at for g, name in names.items() if (at := _found(old, name, spots.get(g)))}
+    if places:
+        a, b = _sentences(old, others), _sentences(new, others)
+        to = _said_again(a, b, others)
+        starts = [[0, *itertools.accumulate(len(line) for line in lines)] for lines in (a, b)]
+        for g, all_at in places.items():
+            name, own, mine = names[g], {at: bisect.bisect_right(starts[0], at) - 1 for at in all_at}, []
+            # what was said of somebody else of that name, and is not there by now
+            away = [_about(a[i], others) for i in range(len(a))
+                    if i not in to and i not in own.values() and _whole_name(a[i], name, others)]
+            for at, i in own.items():
+                now = b[to[i]] if i in to else ''
+                same = _same_place(a[i], now, at - starts[0][i], name, others) if now else None
+                if same is None:
+                    continue
+                part = _about(CLAUSE_END.split(now[:same])[-1] + CLAUSE_END.split(now[same:])[0], others)
+                # two sentences made one, and the name left in it may be theirs
+                if a[i] == now or not any(len(part & x) > len(part & _about(a[i], others)) for x in away):
+                    mine.append(_spot(new, starts[1][to[i]] + same, len(name)))
+            # where the name was said before by now: its own places are in `mine`, the rest is about somebody else
+            said = {j for i, j in to.items() if _whole_name(a[i], name, others)}
+            left = [spot for spot in spots[g]
+                    if not any(bisect.bisect_right(starts[1], at) - 1 in said for at in _found(new, name, [spot]))]
+            spots[g] = left + mine or None
+    if spots != before:
         (job / '人員.json').write_text(json.dumps(data, ensure_ascii=False, indent=1), encoding='utf-8')
 
 

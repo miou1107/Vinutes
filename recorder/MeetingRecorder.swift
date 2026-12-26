@@ -2416,17 +2416,18 @@ final class ManagerWindow: NSObject, NSWindowDelegate, WKNavigationDelegate, WKU
     }
 
     /// One of the side panel's clicks, as minutes_app.py takes it: 確認無誤 or 略過 on a card (its words, and the line
-    /// it is about), a voice (a letter) named, taken off or put back, a person or everyone who did not speak taken
-    /// off. nil for anything else.
-    func sideClick(_ click: [String: Any]) -> [String: String]? {
+    /// it is about, with the lines like it), a voice (a letter) named, taken off or put back, a person or everyone who
+    /// did not speak taken off. nil for anything else.
+    func sideClick(_ click: [String: Any]) -> [String: Any]? {
         let kind = click["kind"] as? String ?? "", item = click["item"] as? String ?? ""
         let name = (click["name"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
         let group = click["group"] as? String ?? ""
         let voice = group.range(of: #"^[A-Z]$"#, options: .regularExpression) != nil
         switch kind {
         case "confirm", "skip", "blank":
-            return item.isEmpty ? nil : ["kind": kind, "item": item, "row": click["row"] as? String ?? "",
-                                         "line": click["line"] as? String ?? ""]
+            return item.isEmpty ? nil : ["kind": kind, "item": item, "anchor": click["anchor"] as? String ?? "",
+                                         "row": click["row"] as? String ?? "", "line": click["line"] as? String ?? "",
+                                         "like": click["like"] as? [Int] ?? []]
         case "speaker":
             return voice && !name.isEmpty && name.count <= 30 ? ["kind": kind, "group": group, "name": name] : nil
         case "drop", "back":

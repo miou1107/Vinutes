@@ -79,6 +79,7 @@ import shutil
 import subprocess
 import sys
 import urllib.parse
+import zlib
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
@@ -201,7 +202,8 @@ class Job:
     def write_md(self, text: str):
         if not self.md_path:
             sys.exit(NO_FILE)
-        speakers.keep_spots(self.dir, self.md, text)
+        off = {g: x.get('name') for g, x in (self.state.get('voices_off') or {}).items() if isinstance(x, dict)}
+        speakers.keep_spots(self.dir, self.md, text, off)
         tmp = self.md_path.with_suffix('.tmp')
         tmp.write_text(text, encoding='utf-8')
         tmp.replace(self.md_path)
@@ -693,33 +695,45 @@ def quote_in(plains: list[str], quote) -> str:
     return quote if quote and any(quote in p for p in plains) else ''
 
 
+# the number a heading or a table row begins with, in a line as doc_lines reads it
+NUMBER = re.compile(r'^(?:\([a-z\d]{1,3}\) ?|[一二三四五六七八九十]+、|（[一二三四五六七八九十]+）|\d+[.)、] ?| \| \d+(?= \|))')
+
+
+def line_key(row: str) -> int:
+    """Stands for a line under its heading, whatever their numbers."""
+    return zlib.crc32('\n'.join(NUMBER.sub('', part) for part in row.split('\n', 1)).encode())
+
+
 def doc_lines(job: Job, md: str) -> tuple[list[dict], list[str]]:
     """The minutes as the 待補充 cards see them: every paragraph and every table row, in order. `line` is the heading it
     is under and its words; `row` the same with each voice as its letter, so a card drawn before a voice got another
-    name still points at its line; `at`: each place in the Markdown, first and last line, that reads this way. And
-    the words of each paragraph and cell, for find_words."""
+    name still points at its line; `key`: line_key(); `at`: its first and last line in the Markdown (of two that read
+    the same, the first). And the words of each paragraph and cell, for find_words; `where`: which of those are the
+    line's, its heading among them."""
     names = speaker_map(job)
     called = {v['group']: v['name'] or names.get(v['group'], '') for v in voices_view(job)}
     marked = speakers.mark_voices(job.dir, md, called, meeting_people(job) + known_people())
-    found, plains, section = [], [], ('', '')
+    found, plains, section, heading = [], [], ('', ''), None
     for b, m in zip(doc_sync.parse(md)[1], doc_sync.parse(marked)[1]):
         words = b.plain
         plains.append(words)
         read = (words, words if m.md == b.md else speakers.with_letters(m.plain))
         if b.kind.startswith('h'):                   # the section a later blank sits under, e.g. ## 四、行動方案
-            section = read
+            section, heading = read, len(plains) - 1
         cell = (b.table, b.row) if b.kind == 'cell' else None
         gap = ' | ' if cell else ''
         if not cell or not found or found[-1]['cell'] != cell:
-            found.append({'cell': cell, 'text': '', 'read': ['', ''], 'section': section, 'at': (b.first, b.last)})
+            found.append({'cell': cell, 'text': '', 'read': ['', ''], 'section': section, 'at': (b.first, b.last),
+                          'where': {heading}})
         u = found[-1]
+        u['where'].add(len(plains) - 1)
         u['text'] += gap + words
         u['read'] = [had + gap + doc_sync.norm(more) for had, more in zip(u['read'], read)]
     lines: dict[str, dict] = {}
     for u in found:
         line, row = (nfc(f'{doc_sync.norm(over)}\n{read}') for over, read in zip(u['section'], u['read']))
-        lines.setdefault(line, {'text': u['text'], 'section': u['section'][0], 'line': line, 'row': row,
-                                'at': []})['at'].append(u['at'])
+        lines.setdefault(line, {'text': u['text'], 'section': u['section'][0], 'line': line, 'row': row, 'at': u['at'],
+                                'where': u['where'], 'key': line_key(row)})
     return list(lines.values()), plains
 
 
@@ -729,8 +743,9 @@ def blank_cards(job: Job, md: str) -> tuple[list[dict], list[dict]]:
     cards, matched = [], set()
 
     def add(u: dict, label: str, anchor: str):
-        cards.append({'label': label, 'anchor': anchor, 'row': u['row'], 'line': u['line'],
-                      'find': find_words(plains, anchor, label), 'at': u['at']})
+        cards.append({'label': label, 'anchor': anchor, 'row': u['row'], 'line': u['line'], 'key': u['key'],
+                      'like': [v['key'] for v in lines_with(u['line'], lines, anchor, label) if v is not u],
+                      'find': words_there(u, plains, anchor, label), 'at': u['at']})
     for raw in job.result.get('todo') or []:
         label, anchor = (raw.get('label', ''), raw.get('line', '')) if isinstance(raw, dict) else (str(raw), '')
         label = label.strip()
@@ -750,6 +765,28 @@ def blank_cards(job: Job, md: str) -> tuple[list[dict], list[dict]]:
             if label:
                 add(u, label, label)
     return cards, lines
+
+
+def lines_with(line: str, lines: list[dict], *names: str) -> list[dict]:
+    """The lines that have a card's name in them, its own (`line`) among them. A card named after its heading, as its line
+    has no words of its own: every line under that heading."""
+    over, _, words = line.partition('\n')
+    name = next((n for n in map(nfc, names) if n and n in words), '')
+    if not name:
+        return [u for u in lines if NUMBER.sub('', u['line'].partition('\n')[0]) == NUMBER.sub('', over)]
+    return [u for u in lines if name in u['line'].partition('\n')[2]]
+
+
+def words_there(u: dict, plains: list[str], *names: str) -> str:
+    """What to type into the Google Doc's find box to land on a card's line. The box goes to the first place with the
+    words, in capitals or not: so the card's name when that is this line, else other words of it, else its heading."""
+    low = [p.casefold() for p in plains]
+    parts = sorted((p.strip(f' :\uff1a{CLAUSE_ENDS}') for p in re.split(r'\[__\]| \| ', u['text'])), key=len, reverse=True)
+    for words in (*names, *parts, u['section']):
+        words = words.strip()[:80]
+        if words and next((i for i, p in enumerate(low) if words.casefold() in p), None) in u['where']:
+            return words
+    return find_words(plains, *names)
 
 
 def todo_items(job: Job, md: str) -> list[dict]:
@@ -795,10 +832,10 @@ def clause_out(body: str, k: int) -> str | None:
             first += 1
     if before >= 0 and after >= 0:
         return body[:before] + body[after:]
-    if after >= 0:
-        rest = after + 1
-        while rest < last and body[rest] == ' ':
-            rest += 1
+    rest = after + 1
+    while rest < last and body[rest] == ' ':
+        rest += 1
+    if after >= 0 and rest < last:
         return body[:first] + body[rest:]
     if before >= 0:
         return body[:before] + body[last:]
@@ -828,8 +865,7 @@ GUESS_EN = re.compile(r'[“"](.+?)[”"]\s*(?:is probably|probably means|is lik
 
 # 「講者 B 負責文章，可能是 Nina」: a guess about who a voice is, shown with that voice under 人員
 SPEAKER_GUESS, NOT_A_NAME, NOT_A_ROLE = speakers.SPEAKER_GUESS, speakers.NOT_A_NAME, speakers.NOT_A_ROLE
-ATTENDEES = re.compile(r'^[ \t]*(?:[*+-][ \t]+)?(?:\*\*)?(?:與會人員|出席人員|Attendees)[ \t]*(?:\*\*)?[ \t]*[：:]'
-                       r'[ \t]*(?:\*\*)?[ \t]*(?P<names>[^\n]*)$', re.M | re.I)   # one line, and **與會人員：** kept
+ATTENDEES = speakers.ATTENDEES
 
 
 def attendees(md: str) -> list[str]:
@@ -2506,7 +2542,7 @@ def ai_edit_done(job: Job, done, work: Path, md: str, opened: str, label: str, r
             sys.exit(why)
     (job.dir / '復原.md').write_text(md, encoding='utf-8')          # before Claude
     (job.dir / '復原後.md').write_text(new, encoding='utf-8')       # Claude's version, to undo only what Claude did
-    job.state.pop('undo_of', None)
+    job.state['undo_of'] = 'ai'
     relearn(job, md, new)
     result = push_edit(job, new, who=ai)
     if result['dropped']:                            # the Doc changed shape meanwhile: Claude's change is in a side file
@@ -2626,34 +2662,40 @@ def settle_guess(job: Job, label: str, right: bool) -> list[dict]:
     return learned
 
 
-# the number of a heading and of a table row, in a line as doc_lines reads it
-NUMBERS = re.compile(r'^(?:[一二三四五六七八九十]+、|（[一二三四五六七八九十]+）|\d+[.)、] ?)|(?<=\n) \| \d+(?= \|)')
+def asks(words: str) -> set[str]:
+    """What a line asks for: each blank with the words around it that go along with it (clause_out)."""
+    return {part.strip() for part in re.split(rf'[{CLAUSE_ENDS[:-1]}\n]|\.(?= |$)| \| ', words) if BLANK in part}
 
 
-def blank_of(x: dict, cards: list[dict], lines: list[dict]) -> tuple[list[tuple[int, int]], bool]:
-    """Where the blank of a clicked card is now (a card's `at`, or nothing), and whether it was filled in meanwhile.
-    Its line is the one with the same words, whatever the voices on it are called by now (`row`), else the one that
-    still reads as it did (`line`). When the AI put a row or a section above it, only its number is another one: that
-    line is it too, as long as no other could be. An older window sends the card's name alone."""
+def blank_of(x: dict, cards: list[dict], lines: list[dict]) -> tuple[tuple[int, int] | None, bool]:
+    """Where a clicked card's line is now (its `at`), and whether its blanks were filled in meanwhile. It is the line with
+    the same words, whatever the voices on it are called by now (`row`), else the one that still reads as it did (`line`).
+    Somebody may have typed in it since the card was drawn, or put a row or a topic in above it. Then it is the one line
+    with the card's name that was not there before, as long as all the others (`like`) still are; words typed beside its
+    blank must not go along, so then it is not found. An older window sends the card's name alone."""
     if not (x['row'] or x['line']):
-        return next((c['at'] for c in cards if nfc(c['label']) == x['item']), []), False
+        return next((c['at'] for c in cards if nfc(c['label']) == x['item']), None), False
     for key in ('row', 'line'):
         if same := [u for u in lines if u[key] == x[key]]:
             return next((u for u in same if u['line'] == x['line']), same[0])['at'], False
-    bare = {key: NUMBERS.sub('', x[key]) for key in ('row', 'line') if BLANK in x[key]}
-    may_be = {key: re.compile('(.*)'.join(re.escape(part.strip(' ')) for part in words.split(BLANK)))
-              for key, words in bare.items()}
-    fits = [u for u in lines if any(may_be[key].fullmatch(NUMBERS.sub('', u[key])) for key in bare)]
-    still = [u for u in fits if BLANK in u['text']]
-    if len(fits) == 1 and still and any(NUMBERS.sub('', fits[0][key]) == words for key, words in bare.items()):
-        return fits[0]['at'], False
-    return [], bool(fits) and not still
+    before, new = list(x['like']), []
+    for u in lines_with(x['line'] or x['row'], lines, x['anchor'], x['item']):
+        if u['key'] in before:
+            before.remove(u['key'])
+        else:
+            new.append(u)
+    if len(new) <= len(before):                      # one of them has gone: it may be this one
+        return None, False
+    if not any(BLANK in u['text'] for u in new):
+        return None, True
+    new = [u for u in new if u['key'] == line_key(x['row'] or x['line'])] or new         # only its number is another one
+    return (new[0]['at'] if len(new) == 1 and asks(new[0]['row']) <= asks(x['row'] or x['line']) else None), False
 
 
 def take_blanks(job: Job, blanks: list[dict], gone: list[str], failed: list[str]) -> list[dict]:
     """略過 on 待補充 items: nobody is going to fill them, so the blanks go from the minutes with the words that ask for
-    them (without_blank); `gone` gets their labels. One filled meanwhile needs nothing; when the line got other words
-    it may be another one by now, so nothing goes and `failed` says it was not found. 復原 brings the last one back,
+    them (without_blank); `gone` gets their labels. One filled meanwhile needs nothing; when its line cannot be told by
+    now nothing goes, and `failed` says it was not found. 復原 brings the last one back,
     unless it still has a change by Claude to take back: that one stays."""
     if not job.md_path:
         sys.exit(NO_FILE)
@@ -2666,11 +2708,11 @@ def take_blanks(job: Job, blanks: list[dict], gone: list[str], failed: list[str]
             pass
     md = job.md
     cards, lines = blank_cards(job, md)               # every click against the minutes as they are now, then all at once
-    at, last, taken, lost = [], [], [], []
+    at, taken, lost = [], [], []
     for x in blanks:
-        where, filled = blank_of(x, cards, lines)
-        if without_blank(md, where) != md:
-            at, last = at + where, where             # twice for two cards of one line: its blanks go once
+        place, filled = blank_of(x, cards, lines)
+        if place:
+            at.append(place)                         # twice for two cards of one line: its blanks go once
             taken.append(x['item'])
         elif not filled:
             lost.append(t('quote', text=x['item']))
@@ -2684,8 +2726,8 @@ def take_blanks(job: Job, blanks: list[dict], gone: list[str], failed: list[str]
         if why:
             sys.exit(why)
     before, after = job.dir / '復原.md', job.dir / '復原後.md'
-    if job.state.get('undo_of') == 'blank' or not (before.is_file() and after.is_file()):
-        before.write_text(without_blank(md, [x for x in at if x not in last]), encoding='utf-8')   # all but the last
+    if job.state.get('undo_of') != 'ai' or not (before.is_file() and after.is_file()):    # v0.4.44 did not say whose it was
+        before.write_text(without_blank(md, [x for x in at if x != at[-1]]), encoding='utf-8')     # all but the last
         after.write_text(new, encoding='utf-8')
         job.state['undo_of'] = 'blank'
     relearn(job, md, new)                            # not learned as the user's way of writing
@@ -2703,13 +2745,14 @@ def clicks_in(items) -> list[dict]:
     """The side panel's clicks among what the window sent; one it could not have sent is left out."""
     clicks = []
     for x in items if isinstance(items, list) else []:
-        x = ({k: nfc(str(x.get(k) or '')) for k in ('kind', 'item', 'row', 'line', 'group', 'name')}
+        like = x.get('like') if isinstance(x, dict) else None
+        x = ({k: nfc(str(x.get(k) or '')) for k in ('kind', 'item', 'anchor', 'row', 'line', 'group', 'name')}
              if isinstance(x, dict) else {})
         kind, name = x.get('kind'), x.get('name', '').strip()
         voice = bool(re.fullmatch(r'[A-Z]', x.get('group', '')))
         if (kind in CARD_CLICKS and x['item'] or kind in ('leave', 'leaveAll') and name
                 or kind in ('drop', 'back') and voice or kind == 'speaker' and voice and 0 < len(name) <= 30):
-            clicks.append({**x, 'name': name})
+            clicks.append({**x, 'name': name, 'like': like if isinstance(like, list) else []})
     return clicks
 
 

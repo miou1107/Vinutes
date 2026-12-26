@@ -606,7 +606,8 @@ async function select(id) {
   }
   S.sel = id;
   S.d = null; S.loadError = ''; S.cfocus = null; S.resolved = new Set(); S.tab = null; S.tabBeforeScore = null;
-  S.busy = false; S.asked = ''; S.askedQuick = ''; S.said = ''; S.canUndo = false; S.learned = []; S.learnOpen = false; S.learnShown = 0; S.learnHidden = false; S.learnHover = false; S.alert = null;
+  S.busy = sideClicks(id).some((x) => x.kind === 'undo');    // left while its 復原 was on the way
+  S.asked = ''; S.askedQuick = ''; S.said = ''; S.canUndo = false; S.learned = []; S.learnOpen = false; S.learnShown = 0; S.learnHidden = false; S.learnHover = false; S.alert = null;
   S.pickOpen = null; S.pickTyping = null; S.peopleTyped = ''; clearTimeout(S.peopleStop); S.peoplePlay = null; S.pmenu = null;
   S.tagAdding = false;
   S.att = null; S.refs = []; S.pics = []; S.askedPic = ''; S.fixing = ''; S.urlOpen = false; S.menuOpen = false;
@@ -1518,16 +1519,24 @@ document.addEventListener('click', (e) => {
 
 async function saveSide(id) {
   const q = S.side[id];
-  q.now = q.waits; q.waits = [];
+  const at = q.waits.findIndex((x) => x.kind === 'undo');
+  q.now = q.waits.splice(0, at < 0 ? q.waits.length : at || 1);      // 復原 goes on its own, in its place among them
+  const undo = q.now[0].kind === 'undo';
+  const go = () => {
+    if (undo && S.sel === id && S.dirty) { showAlert(t('save_first')); return null; }     // what was typed did not save
+    return undo ? call('undo', { id }) : call('side', { id, items: q.now.map(clickOut) });
+  };
   let r = null, why = '';
   try {
-    q.sent = call('side', { id, items: q.now.map(clickOut) });
+    // words typed into the preview before the click go in before it
+    q.sent = S.sel === id && (S.dirty || S.saving) ? flush().then(go) : go();
     r = await q.sent;
-    why = [...new Set(r.failed || [])].join(' ');
+    if (r) why = [...new Set(r.failed || [])].join(' ');
   } catch (e) { why = e.message; }
   q.now = [];
   if (!q.waits.length) delete S.side[id];
-  if (S.sel === id && S.d) {                       // what could not be saved is back where it was
+  if (undo && S.sel === id) { undone(r, why); why = ''; }
+  else if (S.sel === id && S.d) {                  // what could not be saved is back where it was
     if (r) { peopleDone(r); renderLearned(); } else railNews();
   }
   if (why) showAlert(why);
@@ -1537,7 +1546,7 @@ async function saveSide(id) {
 const sideClicks = (id = S.sel) => (S.side[id] ? [...S.side[id].now, ...S.side[id].waits] : []);
 // one of them still changes the minutes or who was there (確認無誤 and 略過 on a guess only take the card off)
 const sideChanges = (id = S.sel) => sideClicks(id).some((x) => x.kind !== 'confirm' && x.kind !== 'skip');
-const clickOut = ({ kind, card, group, name }) => (card ? { kind, item: card.label, row: card.row || '' } : { kind, group, name });
+const clickOut = ({ kind, card, group, name }) => (card ? { kind, item: card.label, row: card.row || '', line: card.line || '' } : { kind, group, name });
 
 // the side panel's lists with every click and every 修改 already done, saved or not
 function sideNow() {
@@ -1548,8 +1557,12 @@ function sideNow() {
   const take = (list, same) => { const i = list.findIndex(same); return i < 0 ? null : list.splice(i, 1)[0]; };
   now.who = (v) => now.names[v.group] || v.name || (d.speakers || {})[v.group] || '';
   for (const { kind, card, group, name } of sideClicks()) {
-    if (kind === 'blank') take(now.todo, (x) => x.label === card.label && x.row === card.row);
-    else if (card) take(now.check, (x) => x.label === card.label);
+    if (kind === 'undo') continue;                 // what it brings back shows once it is there
+    if (kind === 'blank') {                        // every card for its line: all the blanks on it go (blank_of in minutes_app.py)
+      const rows = now.todo.filter((x) => x.row === card.row), same = rows.filter((x) => x.line === card.line);
+      const gone = same.length ? same : rows.length ? rows : now.todo.filter((x) => x.line === card.line);
+      now.todo = now.todo.filter((x) => !gone.includes(x));
+    } else if (card) take(now.check, (x) => x.label === card.label);
     else if (kind === 'speaker') { now.names[group] = name; take(now.silent, (n) => n === name); }
     else if (kind === 'leave' || kind === 'leaveAll') for (const n of name.split('\n')) { take(now.silent, (x) => x === n); take(now.people, (x) => x === n); }
     else {                                         // a voice taken off (drop) or put back
@@ -2328,22 +2341,20 @@ async function askNext(id) {
   runNext(id);
 }
 
-async function undoLast() {
-  const id = S.sel;
-  if (!(await savedFirst())) return;
-  S.busy = true; S.editSeq++; if (docEl()) docEl().contentEditable = 'false'; renderAsk();
-  try {
-    while (S.side[id]) await new Promise((ok) => setTimeout(ok, 50));   // what was clicked before it is saved first
-    const r = await call('undo', { id });
-    if (S.sel !== id || !S.d) return;
-    S.said = ''; S.canUndo = false;
-    afterEdit(r);
-  } catch (e) {
-    S.said = e.message; S.saidErr = true;
-  } finally {
-    if (S.sel === id) { S.busy = false; if (docEl()) docEl().contentEditable = editable(); renderAsk(); renderFoot(); refreshLog(); }
-    runNext(id);
-  }
+// 復原 takes its place among the clicks (saveSide): what was clicked or typed before it is saved first
+function undoLast() {
+  S.busy = true;
+  if (docEl()) docEl().contentEditable = 'false';
+  renderAsk();
+  sideClick({ kind: 'undo' });
+}
+
+function undone(r, why) {
+  S.busy = false;
+  if (r) { S.said = ''; S.canUndo = false; afterEdit(r); }
+  else if (why) { S.said = why; S.saidErr = true; }
+  if (docEl()) docEl().contentEditable = editable();
+  renderAsk(); renderFoot(); refreshLog();
 }
 
 async function moveLearned(i, where) {

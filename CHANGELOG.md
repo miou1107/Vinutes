@@ -1,5 +1,12 @@
 # Changelog
 
+## v0.4.46 (2026-12-27)
+
+- The minutes open with their key points (會議重點): the conclusion in one line, the key figures, a bar chart or a flow chart, what was agreed, what is still open, and who does what by when. They stand above the full text in the Google Doc, in Word and PDF files and in the window's preview. In the Doc they are the Doc's own tables and text instead of a picture, so colleagues can edit, copy and search them. Meetings written before this version do not get them.
+- Each key point is checked against the minutes. Its figures, dates and names have to be in the lines it comes from, and the AI reads them all once more for the meaning; what does not match is left out. Picking and checking takes one to two and a half minutes, so the minutes are ready that much later than before.
+- The key points follow the minutes. After a change in the window or in the Doc they change too, about a minute later, while the meeting is open in Vinutes. What a colleague changes in the key points themselves stays, until the minutes change that same thing. A part with an open comment on it is not drawn again until the comment is resolved.
+- There are no new chart pictures inside the text; a meeting's chart is in its key points, and what used to be a pie chart is now a bar chart. The pictures earlier minutes have stay where they are, and one is still drawn again when the words above it change.
+
 ## v0.4.45 (2026-12-27)
 
 - Every click in the side panel shows at once, and the next one no longer waits for it. After 確認無誤 a card used to stay until the click was saved, and taking someone off under 人員 locked the other names for about two seconds. While Claude was rewriting the minutes the card stayed until Claude was done, and nobody could be taken off. Of 319 cards confirmed so far, 91 took more than three seconds to go, one of them three minutes. Vinutes now saves the clicks in the background, and the ones made while it was busy go into the Google Doc together. When a click cannot be saved, its card comes back and a message says why. Clicks not saved yet when the window closes are still saved.

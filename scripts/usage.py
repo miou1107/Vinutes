@@ -3,8 +3,9 @@ transcribed. The window's 用量統計 adds disk and shows it by day and by proj
 
 The record: $MINUTES_HOME/usage/<YYYY-MM>.jsonl, one JSON object per line, appended whole by each process:
   {"at", "kind", "meeting", "project", ...}
-  kind ai          task (write | edit | test | score; a score counts with edit in the table), ai, s (seconds), ok, limit (stopped by the AI's usage limit),
-                   tokens {"in", "cached", "out"} when the AI said
+  kind ai          task (write | points | edit | test | score; in the table points, the key points picked once the minutes
+                   are written, are part of that write-up, and a score counts with edit), ai, s (seconds), ok,
+                   limit (stopped by the AI's usage limit), tokens {"in", "cached", "out"} when the AI said
   kind google      api (docs | drive | gmail | calendar | people | other), n requests, bytes uploaded; one line per
                    meeting and API per hour: each process adds its requests to usage/google.json when it ends, and
                    the hour's counts become lines once the hour is over
@@ -378,8 +379,9 @@ def add(row: dict, e: dict):
     row['filled'] = row['filled'] or bool(e.get('filled'))
     kind = e.get('kind')
     if kind == 'ai':
-        run = row.get(e.get('task'), row['edit'])
-        run['n'] += 1
+        part = e.get('task') == 'points'                 # of the write-up: its time and tokens, not one more
+        run = row['write'] if part else row.get(e.get('task'), row['edit'])
+        run['n'] += not part
         run['s'] = round(run['s'] + float(e.get('s') or 0), 1)
         tokens = e.get('tokens') if isinstance(e.get('tokens'), dict) else {}
         row['tokens'] += sum(int(tokens.get(k) or 0) for k in ('in', 'cached', 'out'))

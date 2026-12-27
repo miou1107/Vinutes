@@ -5464,16 +5464,25 @@ class SidePanelClicks(unittest.TestCase):
     def test_a_card_moves_the_preview_to_its_own_line(self):
         out = self.run_js(js_function(self.src, 'function jumpTo(').replace('docEl()', 'page') + """
           const at = [], $1 = 0;
-          const block = (words, blank, ...inside) => ({ textContent: words, contains: (x) => inside.includes(x), querySelector: () => (blank ? box(words) : null) });
+          const block = (words, blank, ...inside) => ({ textContent: words, contains: (x) => inside.includes(x), closest: () => null, querySelector: () => (blank ? box(words) : null) });
           const box = (words) => ({ classList: { contains: () => false, add() {}, remove() {} }, scrollIntoView: () => at.push(words), closest: () => null });
           const inner = block('Owner: [__]', true), outer = block('The hall Owner: [__]', true, inner), other = block('Owner: [__]', true);
-          const page = { querySelectorAll: () => [block('Owner', false), outer, inner, other], querySelector: () => null, focus() {} };
+          const onTop = { ...block('Owner: [__]', true), closest: (what) => (what === '.points' ? {} : null) };   // the key points say it too
+          const page = { querySelectorAll: () => [onTop, block('Owner', false), outer, inner, other], querySelector: () => null, focus() {} };
           globalThis.blinkBlanks = () => {}; globalThis.document = { createRange: () => ({ selectNodeContents() {} }) };
           globalThis.getSelection = () => ({ removeAllRanges() {}, addRange() {} });
           outer.querySelector = () => box('outer'); inner.querySelector = () => box('first'); other.querySelector = () => box('second');
           S.d.todo = [{ anchor: 'Owner', line: 'a' }, { anchor: 'Owner', line: 'b' }];
           jumpTo(S.d.todo[0]); jumpTo(S.d.todo[1]); jumpTo({ anchor: 'Owner', line: 'gone' }); console.log(JSON.stringify(at));""")
         self.assertEqual(out, ['first', 'second', 'first'])
+
+    def test_the_same_words_in_the_key_points_are_passed_over_in_capitals_or_not(self):
+        out = self.run_js(js_function(self.src, 'function showInDoc(').replace("call('find'", "found('find'") + """
+          const docsMode = () => true, asked = []; const found = async (cmd, a) => { asked.push([a.text, a.skip]); };
+          S.d.points = ['Owner of the hall: owner to be found', 'The OWNER', 'Nothing here'];
+          showInDoc('Owner'); showInDoc('hall'); showInDoc('Kai'); delete S.d.points; showInDoc('Owner');
+          console.log(JSON.stringify(asked));""")
+        self.assertEqual(out, [['Owner', 3], ['hall', 1], ['Kai', 0], ['Owner', 0]])
 
     def test_one_that_could_not_be_saved_is_back_in_its_place_and_says_why(self):
         out = self.run_js("""
@@ -6381,9 +6390,9 @@ class SavedTogether(unittest.TestCase):
 
 
 class Charts(unittest.TestCase):
-    """Charts in the minutes (OwnMind card #20): the AI describes a chart under a line, Vinutes draws it beside the
-    minutes and puts its picture under that line; a saved edit to the words above it draws it again (Vin
-    2026-11-22 「存檔時重畫」). All names and numbers here are made up."""
+    """The pictures of charts in older minutes (OwnMind card #20): a saved edit to the words above one draws it again
+    (Vin 2026-11-22 「存檔時重畫」). New minutes have their chart in the key points. All names and numbers here are made
+    up."""
 
     MD = ('# 春季會員促銷檢討\n\n## 三、討論摘要\n\n### （一）各通路成效\n\n'
           '- 林佳慧說明：官網訂單 1,240 筆、App 860 筆、LINE 官方帳號 420 筆。\n'
@@ -6398,9 +6407,8 @@ class Charts(unittest.TestCase):
         import charts
         self.charts = charts
         self.root = Path(tempfile.mkdtemp())
-        self.job, self.work = self.root / 'job', self.root / 'work'
+        self.job = self.root / 'job'
         self.job.mkdir()
-        self.work.mkdir()
         self.md_path = self.root / '紀錄' / '20260414_春季會員促銷檢討_會議紀錄.md'
         self.md_path.parent.mkdir()
         self.md_path.write_text(self.MD, encoding='utf-8')
@@ -6418,9 +6426,20 @@ class Charts(unittest.TestCase):
         self.charts.render = self.saved_render
         shutil.rmtree(self.root, ignore_errors=True)
 
-    def ask_for(self, *charts_):
-        (self.work / self.charts.FILE).write_text(json.dumps({'charts': list(charts_)}, ensure_ascii=False),
-                                                  encoding='utf-8')
+    def drawn_before(self, *specs):
+        """The minutes as an older version of the app left them: each chart's picture under the list its words are in."""
+        kept, lines = [], ''
+        for n, spec in enumerate(specs, 1):
+            chart = self.charts.checked(spec)
+            picture = self.charts.folder_of(self.md_path) / f'圖表-{n}.png'
+            self.charts.render(chart, n, picture)
+            lines += f'![圖 {n}　{chart["title"]}](<{picture.parent.name}/{picture.name}>)\n\n'
+            kept.append({'n': n, 'file': picture.name, 'chart': chart})
+        md = self.MD.replace('### （二）', lines + '### （二）', 1)
+        self.md_path.write_text(md, encoding='utf-8')
+        for k in kept:
+            k['words'] = self.charts.section(md, k['file'])
+        self.charts.write(self.job / self.charts.FILE, {'charts': kept})
 
     def test_only_charts_it_can_draw_are_kept(self):
         c = self.charts.checked(self.BAR)
@@ -6464,33 +6483,8 @@ class Charts(unittest.TestCase):
         names = {'type': 'bar', 'items': [{'label': f'第{k}個很長很長很長很長的項目名稱', 'value': k + 1} for k in range(12)]}
         self.assertLessEqual(self.charts.bar_svg(self.charts.checked(names))[1], self.charts.ROOM)
 
-    def test_the_picture_goes_under_the_list_its_line_is_in(self):
-        self.ask_for(self.BAR, {**self.BAR, 'after': '這一行不在紀錄裡'})
-        self.assertEqual(self.charts.place(self.job, self.work, self.md_path), 1)
-        md = self.md_path.read_text(encoding='utf-8')
-        self.assertIn('- 周建宏提出：LINE 官方帳號可以加碼。\n\n'
-                      '![圖 1　各通路訂單數](<20260414_春季會員促銷檢討_會議紀錄_附件/圖表-1.png>)\n\n### （二）', md)
-        self.assertTrue((self.md_path.parent / '20260414_春季會員促銷檢討_會議紀錄_附件' / '圖表-1.png').is_file())
-        kept = json.loads((self.job / self.charts.FILE).read_text(encoding='utf-8'))['charts']
-        self.assertEqual(kept[0]['file'], '圖表-1.png')
-        self.assertIn('LINE官方帳號420筆', kept[0]['words'])
-        self.assertEqual(self.charts.stale(self.job, md), [])
-
-    def test_a_paragraph_gets_its_picture_right_under_it(self):
-        self.ask_for({'type': 'flow', 'after': '陳雅婷說明：會員申請後，客服審核，倉庫收回，財務退款。', 'title': '退貨流程',
-                      'steps': ['會員申請', '客服審核', '倉庫收回', '財務退款']}, self.BAR, self.BAR, self.BAR)
-        self.assertEqual(self.charts.place(self.job, self.work, self.md_path), 3)   # at most three
-        md = self.md_path.read_text(encoding='utf-8')
-        self.assertIn('財務退款。\n\n![圖 1　退貨流程](<', md)
-
-    def test_no_chart_file_leaves_the_minutes_alone(self):
-        self.assertEqual(self.charts.place(self.job, self.work, self.md_path), 0)
-        self.assertEqual(self.md_path.read_text(encoding='utf-8'), self.MD)
-        self.assertFalse((self.job / self.charts.FILE).exists())
-
     def test_only_an_edit_to_the_words_above_a_chart_makes_it_stale(self):
-        self.ask_for(self.BAR)
-        self.charts.place(self.job, self.work, self.md_path)
+        self.drawn_before(self.BAR)
         md = self.md_path.read_text(encoding='utf-8')
         self.assertEqual(self.charts.stale(self.job, md.replace('1. 採方案 A。', '1. 採方案 B。')), [])
         edited = md.replace('LINE 官方帳號 420 筆', 'LINE 官方帳號 520 筆')
@@ -6499,8 +6493,7 @@ class Charts(unittest.TestCase):
         self.assertEqual(self.charts.stale(self.job, gone), [])          # the user took the picture out
 
     def test_an_edit_draws_the_chart_again_once(self):
-        self.ask_for(self.BAR)
-        self.charts.place(self.job, self.work, self.md_path)
+        self.drawn_before(self.BAR)
         md = self.md_path.read_text(encoding='utf-8').replace('LINE 官方帳號 420 筆', 'LINE 官方帳號 520 筆')
         self.md_path.write_text(md, encoding='utf-8')
         asked, replaced = [], []
@@ -6520,8 +6513,7 @@ class Charts(unittest.TestCase):
         self.assertEqual(kept['chart']['type'], 'bar')
 
     def test_an_answer_with_nothing_to_draw_keeps_the_picture(self):
-        self.ask_for(self.BAR)
-        self.charts.place(self.job, self.work, self.md_path)
+        self.drawn_before(self.BAR)
         md = self.md_path.read_text(encoding='utf-8').replace('官網訂單 1,240 筆、', '')
         replaced = []
         for answer in ('{}', 'not json'):
@@ -6534,17 +6526,16 @@ class Charts(unittest.TestCase):
 
     def test_the_window_shows_the_chart_and_reads_it_back_as_its_line(self):
         import minutes_html
-        self.ask_for(self.BAR)
-        self.charts.place(self.job, self.work, self.md_path)
+        self.drawn_before(self.BAR)
         md = self.md_path.read_text(encoding='utf-8')
-        page = minutes_app.preview(md, [], [], self.md_path.parent)
+        page = minutes_app.preview(md, [], [], self.md_path)
         self.assertIn('src="data:image/png;base64,', page)
         back = minutes_html.back(page)
         self.assertRegex(back, r'!\[圖 1　各通路訂單數\]\(<?20260414_春季會員促銷檢討_會議紀錄_附件/圖表-1\.png>?\)')
         self.assertEqual(self.charts.section(back, '圖表-1.png'), self.charts.section(md, '圖表-1.png'))
         self.assertNotIn('<img', minutes_app.preview(md, [], []))            # without the folder: as before
         other = md + '\n![截圖](../../etc/圖表-1.png)\n'
-        self.assertEqual(minutes_app.preview(other, [], [], self.md_path.parent).count('data:image'), 1)
+        self.assertEqual(minutes_app.preview(other, [], [], self.md_path).count('data:image'), 1)
 
     def test_the_docs_pictures_are_found_in_order(self):
         pic = lambda i, s: {'startIndex': s, 'endIndex': s + 1, 'inlineObjectElement': {'inlineObjectId': i}}  # noqa: E731
@@ -6574,8 +6565,7 @@ class Charts(unittest.TestCase):
     def test_the_new_picture_takes_the_old_ones_place_in_the_doc(self):
         import types
         import attachments
-        self.ask_for(self.BAR)
-        self.charts.place(self.job, self.work, self.md_path)
+        self.drawn_before(self.BAR)
         md = self.md_path.read_text(encoding='utf-8')
         job = types.SimpleNamespace(doc_id='doc1', md=md, lang='zh-TW', state={'revision': 'r1'})
         doc = {'revisionId': 'r1', 'body': {'content': [
@@ -6614,8 +6604,7 @@ class Charts(unittest.TestCase):
 
     def test_a_save_starts_a_redraw_only_when_a_charts_words_changed(self):
         import types
-        self.ask_for(self.BAR)
-        self.charts.place(self.job, self.work, self.md_path)
+        self.drawn_before(self.BAR)
         md = self.md_path.read_text(encoding='utf-8')
         job = types.SimpleNamespace(dir=self.job, md=md, md_path=self.md_path, missing=False)
         with mock.patch.object(minutes_app.subprocess, 'Popen') as started:
@@ -6625,28 +6614,8 @@ class Charts(unittest.TestCase):
             minutes_app.charts_after_edit(job)
             self.assertEqual(started.call_args[0][0][-2:], ['redraw_charts', str(self.job)])
 
-    def test_two_charts_under_one_line_keep_their_order_and_words(self):
-        self.ask_for(self.BAR, {**self.BAR, 'type': 'pie', 'title': '訂單占比'})
-        self.assertEqual(self.charts.place(self.job, self.work, self.md_path), 2)
-        md = self.md_path.read_text(encoding='utf-8')
-        self.assertLess(md.index('圖表-1.png'), md.index('圖表-2.png'))
-        kept = json.loads((self.job / self.charts.FILE).read_text(encoding='utf-8'))['charts']
-        self.assertEqual(kept[0]['words'], kept[1]['words'])
-        self.assertIn('LINE官方帳號420筆', kept[0]['words'])
-
-    def test_naming_the_voices_after_drawing_is_no_edit(self):
-        md = self.MD.replace('林佳慧說明', '講者 B 說明')
-        self.md_path.write_text(md, encoding='utf-8')
-        self.ask_for({**self.BAR, 'after': self.BAR['after'].replace('林佳慧說明', '講者 B 說明')})
-        self.assertEqual(self.charts.place(self.job, self.work, self.md_path), 1)
-        named = self.md_path.read_text(encoding='utf-8').replace('講者 B 說明', '林佳慧說明')
-        self.assertTrue(self.charts.stale(self.job, named))
-        self.charts.settle(self.job, named)
-        self.assertEqual(self.charts.stale(self.job, named), [])
-
     def test_what_did_not_reach_the_doc_is_tried_again_and_a_typo_draws_nothing(self):
-        self.ask_for(self.BAR)
-        self.charts.place(self.job, self.work, self.md_path)
+        self.drawn_before(self.BAR)
         md = self.md_path.read_text(encoding='utf-8').replace('420 筆', '520 筆')
         self.md_path.write_text(md, encoding='utf-8')
         asked, tries = [], iter([False, True])
@@ -6667,8 +6636,7 @@ class Charts(unittest.TestCase):
         self.assertEqual(len(self.drawn), drawn)                          # the same chart: not drawn again
 
     def test_an_ai_that_does_not_answer_is_asked_again_later(self):
-        self.ask_for(self.BAR)
-        self.charts.place(self.job, self.work, self.md_path)
+        self.drawn_before(self.BAR)
         md = self.md_path.read_text(encoding='utf-8').replace('420 筆', '520 筆')
         self.md_path.write_text(md, encoding='utf-8')
         self.charts.redraw(self.job, self.md_path, md, 'zh-TW', lambda p, w: '', lambda n, p: True)

@@ -1864,7 +1864,7 @@ final class ManagerWindow: NSObject, NSWindowDelegate, WKNavigationDelegate, WKU
             let held = keep ? docView : nil
             held?.keepOut += 1
             if held != nil && window.firstResponder !== web { window.makeFirstResponder(web) }   // also when the Doc had it
-            findInDoc(dir, text) { [weak self] ok, data in
+            findInDoc(dir, text, skip: (args["skip"] as? NSNumber)?.intValue ?? 0) { [weak self] ok, data in
                 if args["blink"] as? Bool ?? false { self?.blinkDoc() }
                 if let held = held, let self = self {
                     held.keepOut -= 1
@@ -2541,13 +2541,14 @@ final class ManagerWindow: NSObject, NSWindowDelegate, WKNavigationDelegate, WKU
     }
 
     /// Moves the Doc to the first place holding `words` and selects it, the way 編輯 > 尋找並取代 would, with
-    /// Google's menu and dialog kept out of sight (Resources/app/docfind.js). When Google's page does not answer
-    /// that way any more, the Doc scrolls to about as far down as those words are.
-    func findInDoc(_ dir: URL, _ words: String, _ done: @escaping (Bool, Any) -> Void) {
+    /// Google's menu and dialog kept out of sight (Resources/app/docfind.js). `skip`: how many of the places are in
+    /// the key points on top. When Google's page does not answer that way any more, the Doc scrolls to about as far
+    /// down as those words are.
+    func findInDoc(_ dir: URL, _ words: String, skip: Int, _ done: @escaping (Bool, Any) -> Void) {
         guard let view = docView, !view.isHidden, docReady, !words.isEmpty,
               let file = appDir?.appendingPathComponent("docfind.js"),
               let code = try? String(contentsOf: file, encoding: .utf8) else { return done(true, ["found": false]) }
-        view.callAsyncJavaScript(code, arguments: ["words": words], in: nil, in: .page) { [weak self] result in
+        view.callAsyncJavaScript(code, arguments: ["words": words, "skip": skip], in: nil, in: .page) { [weak self] result in
             if case .success(let value) = result, value as? String == "found" { return done(true, ["found": true]) }
             self?.app(["locate", dir.path, words]) { ok, data in
                 guard ok, let at = ((data as? [String: Any])?["at"] as? NSNumber)?.doubleValue else {

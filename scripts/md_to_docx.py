@@ -9,7 +9,8 @@ lists with line 320 / after 60; body paragraphs line 340 / after 100; tables 902
 grey borders, header row in title_color with white bold text; centred page number in the footer.
 Markdown supported: # / ## / ### headings, paragraphs, **bold**, bullet and numbered lists, pipe tables,
 [links](url) (kept as clickable links) and ![images](src) (data: URIs as Google's Markdown export writes them,
-http(s) URLs, or files next to the minutes; scaled down to the text width).
+http(s) URLs, or files next to the minutes; scaled down to the text width). The meeting's key points, when it has
+them (key_points.py keeps them beside the minutes), go above the first ## heading.
 
 The font and the three colours can be changed in $MINUTES_HOME/settings.json without touching the skill:
   "style": {"font": "Microsoft JhengHei", "title_color": "#14304A", "section_color": "#1D6F68",
@@ -239,7 +240,14 @@ def page_number_footer(section):
     set_font(run, 9)
 
 
-def build(md_path: Path, out_path: Path):
+def bookmark(par, name: str):
+    par._p.insert(1 if par._p.pPr is not None else 0, element('w_bookmarkStart', w_id=1, w_name=name))
+    par._p.append(element('w_bookmarkEnd', w_id=1))
+
+
+def build(md_path: Path, out_path: Path, final: bool = False):
+    """`final`: the file is what people get, and nothing changes in it later: key points that still wait for the AI say
+    what their lines in the minutes say (key_points.settle)."""
     BASE_DIR[0] = md_path.parent
     text = md_path.read_text(encoding='utf-8')
     ENGLISH[0] = bool(re.search(r'(?m)^##\s*1\.\s*Meeting Details', text))
@@ -259,10 +267,16 @@ def build(md_path: Path, out_path: Path):
         setattr(sec, side, Twips(1440))
     page_number_footer(sec)
 
+    import key_points                # 會議重點: tables of its own between the title lines and the first heading
+    import key_points_view
+    points, marked = key_points.for_a_copy(md_path, text, final), False
     lists = []                       # stack of (style name, numId or None) per open list
     table_rows, row, in_head = None, None, False
     for i, t in enumerate(tokens):
         prev = tokens[i - 1].type if i else ''
+        if points and t.type == 'heading_open' and t.tag != 'h1':
+            key_points_view.to_docx(doc, points)
+            points = []
         if t.type == 'inline' and prev == 'heading_open':
             tag = tokens[i - 1].tag
             size, color, before, after, centred = HEADING.get(tag, HEADING['h3'])
@@ -273,6 +287,9 @@ def build(md_path: Path, out_path: Path):
                 par.alignment = WD_ALIGN_PARAGRAPH.CENTER
             spacing(par, before, after)
             add_inline(par, t, size, color, bold_all=True)
+            if tag == 'h2' and not marked and key_points.SECTION['todo'].search(t.content):
+                bookmark(par, key_points_view.BOOKMARK)       # 「＋N 件」 in the key points jumps here
+                marked = True
         elif t.type == 'bullet_list_open':
             lists.append((list_style('List Bullet', len(lists)), None))
         elif t.type == 'ordered_list_open':
@@ -312,7 +329,7 @@ def build(md_path: Path, out_path: Path):
 
 def main():
     src = Path(sys.argv[1])
-    print(build(src, Path(sys.argv[2]) if len(sys.argv) > 2 else src.with_suffix('.docx')))
+    print(build(src, Path(sys.argv[2]) if len(sys.argv) > 2 else src.with_suffix('.docx'), final=True))
 
 
 if __name__ == '__main__':

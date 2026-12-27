@@ -60,7 +60,7 @@ class Back(HTMLParser):
         if self.out and self.out[-1] != '':
             self.out.append('')
 
-    VOID = {'br', 'img', 'hr', 'input', 'wbr'}
+    VOID = {'br', 'img', 'hr', 'input', 'wbr', 'col'}      # no closing tag to wait for
 
     def handle_starttag(self, tag, attrs):
         a = dict(attrs)

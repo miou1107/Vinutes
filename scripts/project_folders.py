@@ -47,7 +47,7 @@ def files(folder: Path) -> list[tuple[Path, os.stat_result]]:
         seen += len(dirs) + len(names)
         for name in names:
             path = Path(top) / name
-            if name.startswith(('.', '~$')) or path.suffix.lower() not in KINDS:
+            if name.startswith(('.', '~$')) or name.endswith('.points.json') or path.suffix.lower() not in KINDS:
                 continue
             try:
                 st = path.lstat()

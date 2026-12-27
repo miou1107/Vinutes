@@ -27,8 +27,8 @@ It fails in three ways seen in the data:
    (lenacheng, another) -> ambiguous -> ''. The plain `吳雅婷` resolves.
 2. An alphanumeric nickname treated as an "explanation" bracket —
    `陳怡安(QX7Z)` only tries the whole string, never the name 陳怡安.
-3. A bare first name that genuinely belongs to two people (two Erics,
-   two Phoebes, two Sophies). Returning '' here is correct; only the
+3. A bare first name that genuinely belongs to two people (two Hugos,
+   two Lenas, two Rosas). Returning '' here is correct; only the
    user can pick, so these need an alias.
 
 ## Goals
@@ -53,7 +53,7 @@ It fails in three ways seen in the data:
   Rejected: large refactor of a shipping, main-protected app for little
   extra gain.
 - B. Merge by shared name token (split on spaces). Rejected: would merge
-  two different Phoebes into one.
+  two different Lenas into one.
 - C (chosen). Keep name strings, but (1) make `address_of` resolve
   most-specific-first so a precise name is never dragged into ambiguity,
   (2) make the single add-a-name chokepoint (`briefs.add_name`) also

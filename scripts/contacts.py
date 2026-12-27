@@ -113,7 +113,7 @@ def _aliases() -> dict[str, str]:
 
 def learn_alias(name: str, address: str):
     """Keep this name as a shortcut to this exact address (the user picked it in the mail sheet and sent): next time
-    the name resolves straight to it, even when two people's addresses start the same way (two Erics)."""
+    the name resolves straight to it, even when two people's addresses start the same way (two Hugos)."""
     address = (address or '').strip().lower()
     key = ' '.join((name or '').split()).casefold()
     if not ADDRESS.match(address) or len(key) < 2 or key == address:   # a bare address typed as its own name is not an alias
